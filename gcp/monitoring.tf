@@ -56,6 +56,55 @@ resource "google_monitoring_alert_policy" "converge_stale" {
   }
 }
 
+# The stale alert above is an absence condition, and Cloud Monitoring
+# auto-closes an absence incident after 7 days with no data, even while the box
+# keeps failing. Counting failed timer runs instead keeps an incident open for
+# as long as failures keep landing. systemd logs this line for every non-zero
+# exit of the oneshot unit, including crashes before devbox-converge prints its
+# own summary.
+resource "google_logging_metric" "converge_failure" {
+  name   = "devbox-converge-failure"
+  filter = "resource.type=\"gce_instance\" AND (textPayload:\"Failed to start devbox-converge.service\" OR jsonPayload.message:\"Failed to start devbox-converge.service\")"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+  }
+}
+
+# 2+ failed runs in a 23h rolling window (threshold windows may reach 25h):
+# one failed run stays quiet, and with the 8h timer (±1h jitter) every 23h
+# window of a still-failing box holds 2+, so the incident stays open until the
+# box converges again. Missing data then closes it straight away.
+resource "google_monitoring_alert_policy" "converge_failing" {
+  count = var.devbox_alert_email == "" || length(local.machines) == 0 ? 0 : 1
+
+  display_name = "devbox converge failing (2+ failed runs in 23h)"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "2+ failed converge runs in 23h (per machine)"
+    condition_threshold {
+      filter                  = "resource.type = \"gce_instance\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.converge_failure.name}\" AND (${local.converge_instance_filter})"
+      comparison              = "COMPARISON_GT"
+      threshold_value         = 1
+      duration                = "0s"
+      evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"
+
+      aggregations {
+        alignment_period   = "82800s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+    }
+  }
+
+  notification_channels = [google_monitoring_notification_channel.devbox_email[0].id]
+
+  documentation {
+    content = "A devbox's converge timer run failed at least twice in 23h and is still failing. Find the failing step in Cloud Logging (syslog on that instance, lines `ERROR:` and `failed tools:` from devbox-converge), fix it, then force a run with `scripts/gcp/sync-converge.sh <machine>`. Runbook: docs/admin-runbook.md, Routine operations → Act on a converge alert."
+  }
+}
+
 # Evaluated per machine and filesystem. A full data disk kills the Paseo
 # daemon with ENOSPC, and ext4's 5% root reserve means the dev hits ENOSPC at
 # ~95%, so 90% leaves time to clean up or grow the disk. Snap squashfs loop

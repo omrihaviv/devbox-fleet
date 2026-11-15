@@ -264,6 +264,14 @@ ensure_apt_package_version() {
     return 0
   fi
 
+  # Converge never downgrades: apt refuses without --allow-downgrades, so a
+  # dev's manual `apt upgrade` past the pin used to fail every converge run on
+  # that box until the pin was bumped. Keep the newer version instead.
+  if [ -n "$installed" ] && dpkg --compare-versions "$installed" gt "$desired"; then
+    echo "$package: installed $installed is newer than pinned $desired; keeping it"
+    return 0
+  fi
+
   echo "$package: installing $desired (currently ${installed:-missing})"
   apt_update_if_needed
   "${APT_GET[@]}" install -y "${package}=${desired}"

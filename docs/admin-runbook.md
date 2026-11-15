@@ -313,6 +313,16 @@ DEVBOX_RUNTIME_BUCKET=$(terraform -chdir=gcp output -raw runtime_bucket) \
   Converge also self-updates before dispatching and keeps running the code it
   started with, so a change that adds a concern becomes active on the second
   converge run — run it twice when canarying.
+- **Act on a converge alert.** *devbox converge failing (2+ failed runs in
+  23h)* stays open, per machine, for as long as that box's timer runs keep
+  failing; find the failing step in the instance's syslog (`ERROR:` and
+  `failed tools:` lines from devbox-converge), fix it, and force a run with
+  `scripts/gcp/sync-converge.sh <key>`. *devbox converge stale (>23h without
+  success)* covers a box that stops reporting at all, but Cloud Monitoring
+  auto-closes it after 7 days whether or not the box recovered — so a closed
+  stale alert is not proof of recovery. A pinned apt package that someone
+  upgraded past its pin by hand is kept, not downgraded, and does not fail
+  converge; bump the pin when you want the fleet to match it.
 - **Disable the fleet's Bedrock setup.** Set `bedrock_role_arn = ""` in
   `gcp/terraform.tfvars`, then use the runtime canary → promote flow above.
   Convergence removes the managed Codex Bedrock defaults, legacy Codex profile

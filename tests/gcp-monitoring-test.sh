@@ -37,6 +37,23 @@ assert_contains 'var.devbox_alert_email == "" || length(local.machines) == 0 ? 0
 # Empty alert email disables channel + policy.
 assert_contains 'var.devbox_alert_email == "" ? 0 : 1'
 
+# Failing-converge alert. The absence alert above goes quiet after Cloud
+# Monitoring auto-closes it (7 days) even while the box keeps failing; this one
+# counts failed timer runs, so it stays open for as long as failures keep
+# landing. systemd logs this line for every non-zero exit of the oneshot unit,
+# including crashes before devbox-converge prints its own summary.
+assert_contains 'resource "google_logging_metric" "converge_failure"'
+assert_contains 'textPayload:\"Failed to start devbox-converge.service\"'
+assert_contains 'jsonPayload.message:\"Failed to start devbox-converge.service\"'
+assert_contains 'resource "google_monitoring_alert_policy" "converge_failing"'
+assert_contains 'metric.type = \"logging.googleapis.com/user/${google_logging_metric.converge_failure.name}\" AND (${local.converge_instance_filter})'
+# 2+ failures in a 23h rolling window: one failed run stays quiet, and with
+# the 8h timer (±1h jitter) every 23h window of a still-failing box holds 2+.
+assert_contains 'per_series_aligner = "ALIGN_SUM"'
+assert_contains 'threshold_value         = 1'
+# Close as soon as failures stop instead of waiting out auto-close.
+assert_contains 'evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"'
+
 # Disk alert: a full data disk kills the Paseo daemon with ENOSPC, and ext4's
 # 5% root reserve means the dev hits ENOSPC at ~95%, so warn at 90%. Snap
 # squashfs loop devices always read 100% and must not match.

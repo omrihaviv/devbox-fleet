@@ -6,6 +6,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A pinned apt package whose installed version is newer than its pin (a dev's
+  manual `apt upgrade`) no longer fails every converge run on that box with a
+  refused downgrade; convergence keeps the newer version and reports it. This
+  had left three boxes failing for up to three weeks on the `nodejs` pin.
+- New *devbox converge failing (2+ failed runs in 23h)* alert. It counts failed
+  converge timer runs per machine and stays open while they continue, unlike
+  the staleness alert, which Cloud Monitoring auto-closes after 7 days even if
+  the box is still failing.
 - Ops Agent convergence now checks the installed package status and version,
   repairs drift even when the version marker is stale, and verifies package
   installation before recording success. Missing or stale markers on a

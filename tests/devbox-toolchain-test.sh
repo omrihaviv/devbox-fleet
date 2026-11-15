@@ -28,6 +28,10 @@ EOF
 #!/usr/bin/env bash
 if [ "${1:-}" = "--print-architecture" ]; then
   echo amd64
+elif [ "${1:-}" = "--compare-versions" ]; then
+  # Only `gt` is used; sort -V orders these fixtures' versions like dpkg does.
+  [ "$3" = gt ] || { echo "fake dpkg: unsupported operator $3" >&2; exit 2; }
+  [ "$2" != "$4" ] && [ "$(printf '%s\n%s\n' "$2" "$4" | sort -V | tail -1)" = "$2" ]
 else
   exit 0
 fi
@@ -1103,6 +1107,59 @@ test_matching_versions_are_noop() {
     fail "healthy Docker and Tailscale services must not implicitly reload systemd"
   fi
   [ "$(wc -l < "$workdir/fstab")" -eq 1 ] || fail "fstab entry should not be duplicated when already present"
+}
+
+run_apt_pin_step() {
+  local workdir="$1" installed="$2" desired="$3"
+  local function_file="$workdir/apt-pin.sh"
+
+  {
+    printf '%s\n' 'APT_GET=(apt-get -o DPkg::Lock::Timeout=300)' 'apt_updated=false' 'apt_needs_update=false'
+    for fn in apt_update_if_needed dpkg_version ensure_apt_package_version; do
+      sed -n "/^${fn}()/,/^}/p" "$repo_root/scripts/devbox-toolchain"
+    done
+  } > "$function_file"
+  grep -q '^ensure_apt_package_version()' "$function_file" || fail "could not extract ensure_apt_package_version"
+
+  # The fake dpkg-query reports nodejs at $DEVBOX_SYSTEM_NODE_VERSION.
+  DEVBOX_TEST_LOG="$workdir/commands.log" \
+    DEVBOX_SYSTEM_NODE_VERSION="$installed" \
+    PATH="$workdir/fake-bin:$PATH" \
+    bash -c 'set -euo pipefail; source "$1"; ensure_apt_package_version nodejs "$2"' \
+    _ "$function_file" "$desired" > "$workdir/apt-pin.out"
+}
+
+# A dev's manual `apt upgrade` can move a pinned package past its pin. apt
+# refuses the downgrade (exit 100), which used to fail every converge on that
+# box until the pin was bumped. Converge never downgrades, so a newer installed
+# version is kept and the step succeeds.
+test_apt_pin_keeps_newer_installed_version() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+
+  make_fake_bin "$workdir/fake-bin"
+  run_apt_pin_step "$workdir" 22.23.4-1nodesource1 22.23.2-1nodesource1 \
+    || fail "a newer installed version must not fail the pinned package step"
+
+  if [ -f "$workdir/commands.log" ] && grep -q 'install' "$workdir/commands.log"; then
+    cat "$workdir/commands.log" >&2
+    fail "a newer installed version must not trigger a downgrade install"
+  fi
+  grep -qxF 'nodejs: installed 22.23.4-1nodesource1 is newer than pinned 22.23.2-1nodesource1; keeping it' \
+    "$workdir/apt-pin.out" || fail "keeping a newer version was not reported"
+}
+
+test_apt_pin_upgrades_older_installed_version() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+
+  make_fake_bin "$workdir/fake-bin"
+  run_apt_pin_step "$workdir" 22.23.2-1nodesource1 22.23.5-1nodesource1
+
+  grep -qxF 'apt-get -o DPkg::Lock::Timeout=300 install -y nodejs=22.23.5-1nodesource1' \
+    "$workdir/commands.log" || fail "an older installed version was not upgraded to the pin"
 }
 
 # Boxes built before the containerd bind mount existed: /var/lib/containerd is
@@ -3801,6 +3858,8 @@ test_tmux_plugins_rewrites_drifted_block_and_reloads_running_server
 test_tmux_plugins_skips_block_when_conf_missing
 test_tmux_plugins_fetch_failure_fails_and_leaves_conf_alone
 test_matching_versions_are_noop
+test_apt_pin_keeps_newer_installed_version
+test_apt_pin_upgrades_older_installed_version
 test_containerd_migration
 test_claude_contract_accepts_a_good_binary
 test_claude_contract_accepts_the_fable_5_1_minimum_version
