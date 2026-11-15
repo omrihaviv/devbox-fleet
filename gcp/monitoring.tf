@@ -75,7 +75,8 @@ resource "google_logging_metric" "converge_failure" {
 # 2+ failed runs in a 23h rolling window (threshold windows may reach 25h):
 # one failed run stays quiet, and with the 8h timer (±1h jitter) every 23h
 # window of a still-failing box holds 2+, so the incident stays open until the
-# box converges again. Missing data then closes it straight away.
+# box converges again. Once failures stop, the sum drops below 2 within ~14h
+# and the incident closes on that.
 resource "google_monitoring_alert_policy" "converge_failing" {
   count = var.devbox_alert_email == "" || length(local.machines) == 0 ? 0 : 1
 
@@ -85,11 +86,10 @@ resource "google_monitoring_alert_policy" "converge_failing" {
   conditions {
     display_name = "2+ failed converge runs in 23h (per machine)"
     condition_threshold {
-      filter                  = "resource.type = \"gce_instance\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.converge_failure.name}\" AND (${local.converge_instance_filter})"
-      comparison              = "COMPARISON_GT"
-      threshold_value         = 1
-      duration                = "0s"
-      evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"
+      filter          = "resource.type = \"gce_instance\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.converge_failure.name}\" AND (${local.converge_instance_filter})"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 1
+      duration        = "0s"
 
       aggregations {
         alignment_period   = "82800s"

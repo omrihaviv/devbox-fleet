@@ -50,9 +50,11 @@ assert_contains 'metric.type = \"logging.googleapis.com/user/${google_logging_me
 # 2+ failures in a 23h rolling window: one failed run stays quiet, and with
 # the 8h timer (±1h jitter) every 23h window of a still-failing box holds 2+.
 assert_contains 'per_series_aligner = "ALIGN_SUM"'
-assert_contains 'threshold_value         = 1'
-# Close as soon as failures stop instead of waiting out auto-close.
-assert_contains 'evaluation_missing_data = "EVALUATION_MISSING_DATA_INACTIVE"'
+assert_contains 'threshold_value = 1'
+# The API rejects evaluation_missing_data on a 0s-duration condition (400 on
+# apply, not caught by validate), and it isn't needed: once failures stop the
+# 23h sum drops below 2 and the incident closes on that.
+assert_not_contains 'evaluation_missing_data'
 
 # Disk alert: a full data disk kills the Paseo daemon with ENOSPC, and ext4's
 # 5% root reserve means the dev hits ENOSPC at ~95%, so warn at 90%. Snap
