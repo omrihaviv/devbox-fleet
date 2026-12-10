@@ -27,6 +27,11 @@ assert_contains "$ACL" 'autogroup:member'
 assert_contains "$ACL" ':3000,3005'
 assert_contains "$ACL" 'funnel'
 
+# The steered-Chrome egress proxy node: admin-owned tag whose one grant is
+# exit-node use (gcp/tests/ asserts it reaches nothing on the tailnet).
+assert_contains "$ACL" '"tag:egress-proxy"      = ["autogroup:admin"]'
+assert_contains "$ACL" 'dst    = ["autogroup:internet:*"]'
+
 # The runbook explains the local privilege level of machine sharing.
 assert_contains "$RUNBOOK" 'shared_with = ["bob"]'
 assert_contains "$RUNBOOK" 'passwordless sudo'

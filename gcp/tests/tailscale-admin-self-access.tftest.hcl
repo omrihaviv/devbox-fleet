@@ -149,3 +149,32 @@ run "empty_fleet_has_no_empty_destinations" {
     error_message = "An empty fleet must not render SSH rules with empty destination lists."
   }
 }
+
+run "egress_proxy_tag_reaches_only_the_internet" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(output.devbox_acl_json).tagOwners["tag:egress-proxy"] == ["autogroup:admin"]
+    error_message = "tag:egress-proxy must be owned by autogroup:admin alone: only an admin's interactive login may join an egress proxy node."
+  }
+
+  assert {
+    condition = [
+      for rule in jsondecode(output.devbox_acl_json).acls : rule
+      if contains(rule.src, "tag:egress-proxy")
+      ] == [{
+        action = "accept"
+        src    = ["tag:egress-proxy"]
+        dst    = ["autogroup:internet:*"]
+    }]
+    error_message = "tag:egress-proxy must be the source of exactly one packet rule: exit-node use (autogroup:internet)."
+  }
+
+  assert {
+    condition = alltrue(concat(
+      [for rule in jsondecode(output.devbox_acl_json).acls : !anytrue([for d in rule.dst : startswith(d, "tag:egress-proxy")])],
+      [for rule in jsondecode(output.devbox_acl_json).ssh : !contains(rule.src, "tag:egress-proxy") && !contains(rule.dst, "tag:egress-proxy")],
+    ))
+    error_message = "tag:egress-proxy must not be a packet destination or appear in any SSH rule."
+  }
+}

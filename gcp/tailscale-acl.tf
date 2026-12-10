@@ -16,6 +16,15 @@
 # admin's own user-owned devices; team preview ports; funnel node-attrs
 # (autogroup:member EXCLUDES tagged nodes, so devbox tags are listed
 # explicitly).
+#
+# tag:egress-proxy marks a devbox's second, userspace-mode Tailscale node:
+# a SOCKS5 proxy the steered Chrome uses to browse through an exit node (the
+# dev's own laptop) instead of the box's GCP address. Its only grant is
+# autogroup:internet, which is what lets a node use exit nodes at all; it is
+# the source or destination of no other rule, so the proxy cannot reach any
+# tailnet device. Owned by autogroup:admin alone (joined by an admin's
+# interactive login, never by a minted key), and deliberately outside the
+# tag:devbox-<key> namespace so no machine key can collide with it.
 
 locals {
   tag_owners = merge(
@@ -25,6 +34,7 @@ locals {
     },
     {
       "tag:devbox-key-minter" = ["autogroup:admin", "tag:devbox-key-minter"]
+      "tag:egress-proxy"      = ["autogroup:admin"]
     },
   )
 
@@ -54,11 +64,18 @@ locals {
     dst    = [for k, _ in local.acl_machines : "tag:devbox-${k}:3000,3005"]
   }
 
+  egress_proxy_acl_rule = {
+    action = "accept"
+    src    = ["tag:egress-proxy"]
+    dst    = ["autogroup:internet:*"]
+  }
+
   acl_rules = concat(
     local.per_machine_acl_rules,
     length(local.acl_machines) > 0 ? [local.admin_acl_rule] : [],
     [local.admin_self_acl_rule],
     length(local.acl_machines) > 0 ? [local.shared_dev_ports_rule] : [],
+    [local.egress_proxy_acl_rule],
   )
 
   admin_self_acl_tests = flatten([
