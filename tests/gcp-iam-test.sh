@@ -24,6 +24,16 @@ if rg -q '"roles/compute.admin"|"roles/editor"|"roles/owner"' "$IAM"; then
   fail "instance SA / group grants must not include compute.admin, editor, or owner (owner is granted in the bootstrap runbook, not Terraform)"
 fi
 
+# Vertex AI for the instance SA (agy with AGY_ADC_AUTH): the predict permission
+# alone, through a custom role, with the API kept on if Terraform ever drops it.
+assert_contains '"aiplatform.endpoints.predict"'
+assert_contains '"devboxVertexPredict"'
+assert_contains '"aiplatform.googleapis.com"'
+assert_contains 'disable_on_destroy = false'
+if rg -q '"roles/aiplatform\.' "$IAM"; then
+  fail "the instance SA gets Vertex prediction only, never a predefined aiplatform role"
+fi
+
 # OS Login enabled project-wide.
 assert_contains 'enable-oslogin'
 

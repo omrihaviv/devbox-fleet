@@ -526,16 +526,47 @@ case "$*" in
     shift 5
     HOME="$DEV_HOME" "$@"
     ;;
+  *"timeout -k 30 300 ${AGY_BIN:-/__unset_agy__} update"*)
+    echo "agy update" >> "${DEVBOX_TEST_AGY_LOG:-/dev/null}"
+    if [ "${DEVBOX_TEST_AGY_UPDATE_FAIL:-0}" = 1 ]; then
+      exit 47
+    fi
+    if [ -n "${DEVBOX_TEST_AGY_VERSION_STATE:-}" ]; then
+      printf '1.5.28\n' > "$DEVBOX_TEST_AGY_VERSION_STATE"
+    fi
+    ;;
+  *"${AGY_BIN:-/__unset_agy__} --version"*)
+    [ -x "$AGY_BIN" ] || exit 127
+    cat "${DEVBOX_TEST_AGY_VERSION_STATE:-/dev/null}"
+    ;;
+  *"HOME=$DEV_HOME bash "*)
+    # Antigravity installer: run by dev from the dev home, while root keeps
+    # ownership and dev only gets read access (0644).
+    if [ "$PWD" != "$DEV_HOME" ]; then
+      echo "agy installer did not start from the dev home: cwd=$PWD" >&2
+      exit 1
+    fi
+    if [ "$(stat -c '%a' "${!#}")" != 644 ]; then
+      echo "agy installer is not 0644: ${!#}" >&2
+      exit 1
+    fi
+    shift 3
+    "$@"
+    ;;
+  *"${PASEO_BIN:-/__unset_paseo__} reload --json"*)
+    echo "paseo reload" >> "${DEVBOX_TEST_PASEO_RELOAD_LOG:-/dev/null}"
+    [ "${DEVBOX_TEST_PASEO_RELOAD_FAIL:-0}" != 1 ]
+    ;;
   *"-H rm -rf "*)
-    # Root must never unlink anything under the dev home: the pruning of
-    # superseded Codex releases has to come through the dev user.
+    # Root must never unlink anything under the dev home: pruning superseded
+    # Codex releases and retiring dropped tools both go through the dev user.
     if [ "$#" -ne 6 ] \
         || [ "$1" != -u ] \
         || [ "$2" != "$DEV_USER" ] \
         || [ "$3" != -H ] \
         || [ "$4" != rm ] \
         || [ "$5" != -rf ]; then
-      echo "Codex release pruning did not use the expected dev-user boundary: $*" >&2
+      echo "dev-home removal did not use the expected dev-user boundary: $*" >&2
       exit 1
     fi
     echo "prune $6" >> "${DEVBOX_TEST_CODEX_PRUNE_LOG:-/dev/null}"
@@ -1021,6 +1052,7 @@ test_matching_versions_are_noop() {
   : > "$workdir/google-chrome"
   chmod 0755 "$workdir/google-chrome"
   make_stub_claude "$workdir/home/.local/bin/claude" ok
+  printf '#!/bin/sh\n' > "$workdir/home/.local/bin/agy" && chmod 0755 "$workdir/home/.local/bin/agy"
   printf '%s %s none bind 0 0\n' "$workdir/data/containerd" "$workdir/var/lib/containerd" > "$workdir/fstab"
   seed_pinned_tmux_plugin_repos "$workdir"
   {
@@ -1051,6 +1083,9 @@ test_matching_versions_are_noop() {
     DEVBOX_PASEO_CONFIG_DIR="$workdir/home/.paseo" \
     DEVBOX_PASEO_CONFIG_FILE="$workdir/home/.paseo/config.json" \
     DEVBOX_NEEDRESTART_PASEO_CONFIG_FILE="$workdir/etc/needrestart/conf.d/99-devbox-paseo.conf" \
+    DEVBOX_INSTALL_DIR="$workdir/usr/local/bin" \
+    DEVBOX_OPENCODE_ETC_DIR="$workdir/etc/opencode" \
+    DEVBOX_RUNTIME_STATE_DIR="$workdir/var/lib/devbox-runtime" \
     DEVBOX_VSCODE_REQUIRED_FILE="$workdir/var/lib/devbox-runtime/vscode-required" \
     DEVBOX_VSCODE_SUCCESS_FILE="$workdir/var/lib/devbox-runtime/vscode-installed" \
     DEVBOX_VSCODE_BIN="$workdir/fake-bin/code" \
@@ -1063,6 +1098,7 @@ test_matching_versions_are_noop() {
     DEVBOX_CLAUDE_OLD_NPM_DIR="$workdir/npm/@anthropic-ai/claude-code" \
     DEVBOX_CLAUDE_NVM_ROOT="$workdir/home/.nvm/versions/node" \
     CLAUDE_BIN="$workdir/home/.local/bin/claude" \
+    AGY_BIN="$workdir/home/.local/bin/agy" \
     DEV_USER="$(id -un)" \
     DEV_HOME="$workdir/home" \
     DEVBOX_AGENT_PLUGINS_REQUIRED_FILE="$workdir/var/lib/devbox-runtime/agent-plugins-required" \
@@ -1186,6 +1222,7 @@ test_containerd_migration() {
   : > "$workdir/var/lib/containerd/io.containerd.content.v1.content/old-layer"
   : > "$workdir/fstab"
   make_stub_claude "$workdir/home/.local/bin/claude" ok
+  printf '#!/bin/sh\n' > "$workdir/home/.local/bin/agy" && chmod 0755 "$workdir/home/.local/bin/agy"
 
   DEVBOX_TEST_LOG="$workdir/commands.log" \
     DEVBOX_TEST_CONTAINERD_MOUNTED_RC=1 \
@@ -1211,6 +1248,9 @@ test_containerd_migration() {
     DEVBOX_PASEO_CONFIG_DIR="$workdir/home/.paseo" \
     DEVBOX_PASEO_CONFIG_FILE="$workdir/home/.paseo/config.json" \
     DEVBOX_NEEDRESTART_PASEO_CONFIG_FILE="$workdir/etc/needrestart/conf.d/99-devbox-paseo.conf" \
+    DEVBOX_INSTALL_DIR="$workdir/usr/local/bin" \
+    DEVBOX_OPENCODE_ETC_DIR="$workdir/etc/opencode" \
+    DEVBOX_RUNTIME_STATE_DIR="$workdir/var/lib/devbox-runtime" \
     DEVBOX_VSCODE_REQUIRED_FILE="$workdir/var/lib/devbox-runtime/vscode-required" \
     DEVBOX_VSCODE_SUCCESS_FILE="$workdir/var/lib/devbox-runtime/vscode-installed" \
     DEVBOX_VSCODE_BIN="$workdir/fake-bin/code" \
@@ -1223,6 +1263,7 @@ test_containerd_migration() {
     DEVBOX_CLAUDE_OLD_NPM_DIR="$workdir/npm/@anthropic-ai/claude-code" \
     DEVBOX_CLAUDE_NVM_ROOT="$workdir/home/.nvm/versions/node" \
     CLAUDE_BIN="$workdir/home/.local/bin/claude" \
+    AGY_BIN="$workdir/home/.local/bin/agy" \
     DEV_USER="$(id -un)" \
     DEV_HOME="$workdir/home" \
     DEVBOX_AGENT_PLUGINS_REQUIRED_FILE="$workdir/var/lib/devbox-runtime/agent-plugins-required" \
@@ -3507,6 +3548,262 @@ test_claude_cleanup_without_the_marker_is_a_noop() {
     || fail "nvm-global install was deleted with no marker"
 }
 
+# ----- antigravity-cli: install where missing, update everywhere -----
+
+# Fake https://antigravity.google/cli/install.sh: like the vendor's, it puts
+# the binary at $HOME/.local/bin/agy.
+make_fake_agy_installer() {
+  cat > "$1" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+echo "agy install home=$HOME" >> "$DEVBOX_TEST_AGY_LOG"
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\n' > "$HOME/.local/bin/agy"
+chmod 0755 "$HOME/.local/bin/agy"
+printf '1.5.28\n' > "$DEVBOX_TEST_AGY_VERSION_STATE"
+EOF
+}
+
+run_agy_step() {
+  local workdir="$1"
+  local function_file="$workdir/ensure-agy.sh"
+
+  sed -n '/^ensure_antigravity_cli()/,/^}/p' "$repo_root/scripts/devbox-toolchain" > "$function_file"
+  grep -q '^ensure_antigravity_cli()' "$function_file" || fail "could not extract ensure_antigravity_cli"
+  mkdir -p "$workdir/home"
+  make_fake_agy_installer "$workdir/agy-install.sh"
+  env \
+    DEVBOX_TEST_AGY_LOG="$workdir/agy.log" \
+    DEVBOX_TEST_AGY_VERSION_STATE="$workdir/agy-version" \
+    DEVBOX_TEST_AGY_UPDATE_FAIL="${DEVBOX_TEST_AGY_UPDATE_FAIL:-0}" \
+    DEVBOX_TEST_CODEX_INSTALLER_SOURCE="$workdir/agy-install.sh" \
+    DEVBOX_TEST_CODEX_DOWNLOAD_LOG="$workdir/download.log" \
+    DEVBOX_TEST_CODEX_DOWNLOAD_FAIL="${DEVBOX_TEST_AGY_DOWNLOAD_FAIL:-0}" \
+    DEV_USER="$(id -un)" \
+    DEV_HOME="$workdir/home" \
+    AGY_BIN="$workdir/home/.local/bin/agy" \
+    AGY_INSTALLER_URL=https://antigravity.google/cli/install.sh \
+    PATH="$workdir/fake-bin:$PATH" \
+    bash -c 'set -euo pipefail; source "$1"; ensure_antigravity_cli' _ "$function_file"
+}
+
+seed_installed_agy() {
+  local workdir="$1"
+  mkdir -p "$workdir/home/.local/bin"
+  printf '#!/bin/sh\n# dev-installed\n' > "$workdir/home/.local/bin/agy"
+  chmod 0700 "$workdir/home/.local/bin/agy"
+  printf '1.5.27\n' > "$workdir/agy-version"
+}
+
+test_agy_installs_when_absent() {
+  local workdir output
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+
+  output="$(run_agy_step "$workdir")" || fail "agy install failed"
+
+  [ -x "$workdir/home/.local/bin/agy" ] || fail "agy was not installed"
+  grep -qx "agy install home=$workdir/home" "$workdir/agy.log" \
+    || fail "the installer must run as dev with the dev home"
+  ! grep -q 'agy update' "$workdir/agy.log" || fail "a fresh install must not also update"
+  grep -qx 'antigravity-cli: installed 1.5.28' <<< "$output" || fail "unexpected output: $output"
+}
+
+test_agy_existing_install_is_updated_not_reinstalled() {
+  local workdir output
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+  seed_installed_agy "$workdir"
+
+  output="$(run_agy_step "$workdir")" || fail "agy update path failed"
+
+  grep -qx 'agy update' "$workdir/agy.log" || fail "an existing agy must be updated"
+  ! grep -q 'agy install' "$workdir/agy.log" || fail "an existing agy must never be reinstalled"
+  [ ! -e "$workdir/download.log" ] || fail "an existing agy must not download the installer"
+  grep -q 'dev-installed' "$workdir/home/.local/bin/agy" || fail "the dev's agy was overwritten"
+  grep -qx 'antigravity-cli: already installed 1.5.28' <<< "$output" || fail "unexpected output: $output"
+}
+
+test_agy_update_failure_is_not_fatal() {
+  local workdir output
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+  seed_installed_agy "$workdir"
+
+  output="$(DEVBOX_TEST_AGY_UPDATE_FAIL=1 run_agy_step "$workdir" 2>&1)" \
+    || fail "a failed agy update must not fail the converge"
+
+  grep -q 'WARN: antigravity-cli: update failed with exit 47' <<< "$output" \
+    || fail "a failed update must warn: $output"
+  grep -qx 'antigravity-cli: already installed 1.5.27' <<< "$output" || fail "unexpected output: $output"
+}
+
+test_agy_download_failure_fails() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+
+  if DEVBOX_TEST_AGY_DOWNLOAD_FAIL=1 run_agy_step "$workdir" >/dev/null 2>&1; then
+    fail "a failed installer download must fail the step"
+  fi
+  [ ! -e "$workdir/home/.local/bin/agy" ] || fail "nothing may be installed after a failed download"
+}
+
+test_agy_is_dispatched() {
+  grep -qx 'run_tool antigravity-cli ensure_antigravity_cli' "$repo_root/scripts/devbox-toolchain" \
+    || fail "ensure_antigravity_cli is not dispatched by the toolchain"
+}
+
+# ----- retired-agents: Vercel AI Gateway wrappers and OpenCode -----
+
+# What the dropped devbox-vercel-gateway and devbox-opencode concerns left on a
+# box, plus neighbours that must survive the cleanup.
+seed_retired_agent_setups() {
+  local workdir="$1" home="$1/home" f
+  mkdir -p "$workdir/usr/local/bin" "$workdir/etc/opencode/devbox-vertex" \
+    "$workdir/var/lib/devbox-runtime" "$home/.local/bin" "$home/.paseo" \
+    "$home/.opencode/bin" "$home/.config/vercel-ai-gateway/inject" \
+    "$home/.config/devbox-opencode" "$home/.config/opencode"
+  for f in vclaude vcodex devbox-vercel-gateway devbox-opencode \
+      devbox-opencode-vertex.mjs devbox-toolchain; do
+    printf '#!/bin/sh\n' > "$workdir/usr/local/bin/$f"
+    chmod 0755 "$workdir/usr/local/bin/$f"
+  done
+  printf '{}\n' > "$workdir/etc/opencode/opencode.json"
+  printf 'export default {}\n' > "$workdir/etc/opencode/devbox-vertex/index.js"
+  printf '2.1.0 installed=2026-11-17T09:56:00+00:00\n' \
+    > "$workdir/var/lib/devbox-runtime/opencode-installed"
+  : > "$workdir/var/lib/devbox-runtime/opencode-reload-pending"
+  : > "$workdir/var/lib/devbox-runtime/paseo-installed"
+  printf '#!/bin/sh\n' > "$home/.opencode/bin/opencode"
+  chmod 0755 "$home/.opencode/bin/opencode"
+  printf '{}\n' > "$home/.opencode/package.json"
+  ln -s "$home/.opencode/bin/opencode" "$home/.local/bin/opencode"
+  printf '#!/bin/sh\n' > "$home/.local/bin/paseo"
+  chmod 0755 "$home/.local/bin/paseo"
+  printf 'vck_test\n' > "$home/.config/vercel-ai-gateway/api-key"
+  printf '{}\n' > "$home/.config/opencode/opencode.jsonc"
+  printf '%s\n' '{"version":1,"daemon":{"listen":"100.64.0.1:6767"},"agents":{"providers":{"opencode":{"enabled":true},"vclaude":{"extends":"claude","command":["/usr/local/bin/vclaude"]},"vcodex":{"extends":"codex","enabled":false}}}}' \
+    > "$home/.paseo/config.json"
+  chmod 0600 "$home/.paseo/config.json"
+}
+
+run_retired_agents_step() {
+  local workdir="$1"
+  local function_file="$workdir/retired-agents.sh"
+
+  sed -n '/^remove_retired_agent_setups()/,/^}/p' "$repo_root/scripts/devbox-toolchain" \
+    > "$function_file"
+  grep -q '^remove_retired_agent_setups()' "$function_file" \
+    || fail "could not extract remove_retired_agent_setups"
+  env \
+    DEVBOX_TEST_LOG="$workdir/install.log" \
+    DEVBOX_TEST_PASEO_RELOAD_LOG="$workdir/paseo-reload.log" \
+    DEVBOX_TEST_PASEO_RELOAD_FAIL="${DEVBOX_TEST_PASEO_RELOAD_FAIL:-0}" \
+    DEVBOX_TEST_CODEX_PRUNE_LOG="$workdir/dev-rm.log" \
+    DEV_USER="$(id -un)" \
+    DEV_HOME="$workdir/home" \
+    PASEO_BIN="$workdir/home/.local/bin/paseo" \
+    PASEO_CONFIG_DIR="$workdir/home/.paseo" \
+    PASEO_CONFIG_FILE="$workdir/home/.paseo/config.json" \
+    RETIRED_BIN_DIR="$workdir/usr/local/bin" \
+    RETIRED_ETC_DIR="$workdir/etc/opencode" \
+    RETIRED_STATE_DIR="$workdir/var/lib/devbox-runtime" \
+    PATH="$workdir/fake-bin:$PATH" \
+    bash -c 'set -euo pipefail; source "$1"; remove_retired_agent_setups' _ "$function_file"
+}
+
+test_retired_agents_removes_gateway_and_opencode() {
+  local workdir output p
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+  seed_retired_agent_setups "$workdir"
+
+  output="$(run_retired_agents_step "$workdir")" || fail "retired-agents step failed"
+
+  for p in usr/local/bin/vclaude usr/local/bin/vcodex \
+      usr/local/bin/devbox-vercel-gateway usr/local/bin/devbox-opencode \
+      usr/local/bin/devbox-opencode-vertex.mjs etc/opencode \
+      var/lib/devbox-runtime/opencode-installed \
+      var/lib/devbox-runtime/opencode-reload-pending \
+      home/.opencode/bin home/.local/bin/opencode \
+      home/.config/vercel-ai-gateway home/.config/devbox-opencode; do
+    [ ! -e "$workdir/$p" ] && [ ! -L "$workdir/$p" ] || fail "retired path survived: $p"
+  done
+  [ -x "$workdir/usr/local/bin/devbox-toolchain" ] || fail "a live runtime script was removed"
+  [ -f "$workdir/var/lib/devbox-runtime/paseo-installed" ] || fail "an unrelated marker was removed"
+  [ -f "$workdir/home/.config/opencode/opencode.jsonc" ] \
+    || fail "the dev's own OpenCode config was removed"
+  [ -f "$workdir/home/.opencode/package.json" ] \
+    || fail "only the installer's ~/.opencode/bin may be removed"
+  jq -e '.agents.providers == {"opencode":{"enabled":true}}
+    and .daemon.listen == "100.64.0.1:6767"' "$workdir/home/.paseo/config.json" >/dev/null \
+    || fail "Paseo config kept a gateway provider or lost unrelated settings"
+  [ "$(stat -c %a "$workdir/home/.paseo/config.json")" = 600 ] || fail "Paseo config must stay 0600"
+  [ "$(wc -l < "$workdir/paseo-reload.log")" -eq 1 ] || fail "Paseo must reload exactly once"
+  [ "$(wc -l < "$workdir/dev-rm.log")" -eq 4 ] \
+    || fail "every dev-home removal must go through the dev user: $(cat "$workdir/dev-rm.log")"
+  [ -n "$output" ] || fail "the removal must be reported"
+}
+
+test_retired_agents_second_run_is_a_noop() {
+  local workdir output
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+  seed_retired_agent_setups "$workdir"
+  run_retired_agents_step "$workdir" >/dev/null || fail "first run failed"
+  rm -f "$workdir/paseo-reload.log" "$workdir/dev-rm.log"
+
+  output="$(run_retired_agents_step "$workdir")" || fail "second run failed"
+
+  [ -z "$output" ] || fail "a clean box must produce no output: $output"
+  [ ! -e "$workdir/paseo-reload.log" ] || fail "a clean box must not reload Paseo"
+  [ ! -e "$workdir/dev-rm.log" ] || fail "a clean box must not remove anything"
+}
+
+test_retired_agents_retries_a_failed_paseo_reload() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+  seed_retired_agent_setups "$workdir"
+
+  if DEVBOX_TEST_PASEO_RELOAD_FAIL=1 run_retired_agents_step "$workdir" >/dev/null 2>&1; then
+    fail "a failed Paseo reload must fail the step"
+  fi
+  [ -x "$workdir/usr/local/bin/vclaude" ] || fail "wrappers must survive a failed reload so the next run retries"
+  [ ! -e "$workdir/usr/local/bin/devbox-opencode" ] \
+    || fail "a failed reload must not keep the old opencode concern dispatchable"
+
+  run_retired_agents_step "$workdir" >/dev/null || fail "retry failed"
+  [ ! -e "$workdir/usr/local/bin/vclaude" ] || fail "retry must remove the wrappers"
+  [ "$(wc -l < "$workdir/paseo-reload.log")" -eq 2 ] || fail "retry must reload Paseo again"
+}
+
+test_retired_agents_keeps_a_foreign_opencode_link() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+  make_fake_bin "$workdir/fake-bin"
+  seed_retired_agent_setups "$workdir"
+  ln -sfn /opt/elsewhere/opencode "$workdir/home/.local/bin/opencode"
+
+  run_retired_agents_step "$workdir" >/dev/null || fail "retired-agents step failed"
+
+  [ -L "$workdir/home/.local/bin/opencode" ] || fail "a link the fleet did not create was removed"
+}
+
+test_retired_agents_is_dispatched() {
+  grep -qx 'run_tool retired-agents remove_retired_agent_setups' "$repo_root/scripts/devbox-toolchain" \
+    || fail "remove_retired_agent_setups is not dispatched by the toolchain"
+}
+
 test_codex_connectors_file() {
   local work; work="$(mktemp -d)"; trap 'rm -rf "$work"' RETURN
   # Extract ensure_codex_connectors_file for standalone execution.
@@ -3883,5 +4180,15 @@ test_claude_download_failure_preserves_existing_binary
 test_claude_cleanup_removes_both_legacy_installs
 test_claude_cleanup_keeps_fallbacks_when_contract_fails
 test_claude_cleanup_without_the_marker_is_a_noop
+test_agy_installs_when_absent
+test_agy_existing_install_is_updated_not_reinstalled
+test_agy_update_failure_is_not_fatal
+test_agy_download_failure_fails
+test_agy_is_dispatched
+test_retired_agents_removes_gateway_and_opencode
+test_retired_agents_second_run_is_a_noop
+test_retired_agents_retries_a_failed_paseo_reload
+test_retired_agents_keeps_a_foreign_opencode_link
+test_retired_agents_is_dispatched
 
 echo "devbox-toolchain tests passed"

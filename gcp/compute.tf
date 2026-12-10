@@ -82,7 +82,7 @@ resource "google_compute_instance" "devbox" {
 
   service_account {
     email  = google_service_account.devbox_instance.email
-    scopes = ["cloud-platform"] # authz is IAM-limited: telemetry + bucket read only
+    scopes = ["cloud-platform"] # authz is IAM-limited: telemetry, bucket read, Vertex predict
   }
 
   metadata = {

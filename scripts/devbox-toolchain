@@ -25,6 +25,8 @@ CODEX_INSTALLER_URL="${DEVBOX_CODEX_INSTALLER_URL:-https://chatgpt.com/codex/ins
 CODEX_INSTALL_DIR="${DEVBOX_CODEX_INSTALL_DIR:-$DEV_HOME/.local/bin}"
 CODEX_BIN="${DEVBOX_CODEX_BIN:-$CODEX_INSTALL_DIR/codex}"
 CODEX_STANDALONE_DIR="${DEVBOX_CODEX_STANDALONE_DIR:-$DEV_HOME/.codex/packages/standalone}"
+AGY_BIN="${DEVBOX_AGY_BIN:-$DEV_HOME/.local/bin/agy}"
+AGY_INSTALLER_URL="${DEVBOX_AGY_INSTALLER_URL:-https://antigravity.google/cli/install.sh}"
 PROC_ROOT="${DEVBOX_PROC_ROOT:-/proc}"
 PASEO_REQUIRED_FILE="${DEVBOX_PASEO_REQUIRED_FILE:-/var/lib/devbox-runtime/paseo-required}"
 PASEO_SUCCESS_FILE="${DEVBOX_PASEO_SUCCESS_FILE:-/var/lib/devbox-runtime/paseo-installed}"
@@ -61,6 +63,9 @@ TMUX_SOCKET="${DEVBOX_TMUX_SOCKET:-}" # default: /tmp/tmux-<dev uid>/default, re
 VNC_SERVICE_FILE="${DEVBOX_VNC_SERVICE_FILE:-/etc/systemd/system/devbox-vnc.service}"
 OPENBOX_SERVICE_FILE="${DEVBOX_OPENBOX_SERVICE_FILE:-/etc/systemd/system/devbox-openbox.service}"
 CHROME_STEERED_DROPIN_FILE="${DEVBOX_CHROME_STEERED_DROPIN_FILE:-/etc/systemd/system/chrome-steered.service.d/50-devbox-display.conf}"
+RETIRED_BIN_DIR="${DEVBOX_INSTALL_DIR:-/usr/local/bin}"
+RETIRED_ETC_DIR="${DEVBOX_OPENCODE_ETC_DIR:-/etc/opencode}"
+RETIRED_STATE_DIR="${DEVBOX_RUNTIME_STATE_DIR:-/var/lib/devbox-runtime}"
 
 apt_updated=false
 apt_needs_update=false
@@ -869,6 +874,49 @@ ensure_codex_cli() {
   echo "codex-cli: installed $codex_version"
 }
 
+# Antigravity CLI (agy), installed where missing and updated on every
+# converge: like Codex it self-updates only when a dev runs it, so an idle box
+# would otherwise keep its install-time version. A box that already has agy is
+# only ever updated, never reinstalled (the vendor installer also refuses to
+# overwrite). Update failures are non-fatal for the same reasons as
+# codex-cli's, and -k 30 bounds an updater that ignores SIGTERM. Same
+# vendor-origin trust as ensure_claude_code (no sha pin: the URL floats; the
+# installer checks the binary's sha512 against the vendor manifest). Root
+# keeps ownership of the downloaded script; 0644 lets dev read, not write it.
+ensure_antigravity_cli() {
+  local installer update_status version status="already installed"
+
+  if [ -x "$AGY_BIN" ]; then
+    update_status=0
+    (cd "$DEV_HOME" && sudo -u "$DEV_USER" -H env \
+      HOME="$DEV_HOME" \
+      timeout -k 30 300 "$AGY_BIN" update) || update_status=$?
+    if [ "$update_status" -ne 0 ]; then
+      echo "WARN: antigravity-cli: update failed with exit $update_status; the next converge retries" >&2
+    fi
+  else
+    installer="$(mktemp)" || return 1
+    if ! curl -fsSL "$AGY_INSTALLER_URL" -o "$installer" \
+        || ! chmod 0644 "$installer" \
+        || ! (cd "$DEV_HOME" && sudo -u "$DEV_USER" -H env \
+          HOME="$DEV_HOME" \
+          bash "$installer"); then
+      rm -f "$installer"
+      return 1
+    fi
+    rm -f "$installer"
+    status="installed"
+  fi
+
+  if ! version="$(cd "$DEV_HOME" && sudo -u "$DEV_USER" -H env \
+      HOME="$DEV_HOME" \
+      "$AGY_BIN" --version)"; then
+    echo "antigravity-cli: $AGY_BIN does not run" >&2
+    return 1
+  fi
+  echo "antigravity-cli: $status $version"
+}
+
 ensure_codex_connectors_file() {
   # Org MCP connectors for Codex, delivered via the runtime manifest env as
   # JSON (see gcp/variables.tf codex_mcp_connectors). devbox-onboard merges
@@ -1186,6 +1234,80 @@ ensure_paseo() {
   mv -f "$PASEO_REQUIRED_FILE" "$PASEO_SUCCESS_FILE" || return 1
   ensure_paseo_daemon || return 1
   echo "paseo: installed $paseo_version"
+}
+
+# Retire the Vercel AI Gateway wrappers (vclaude/vcodex) and OpenCode with its
+# keyless Vertex plugin, both dropped from the fleet. Converge never deletes a
+# script the manifest stops listing, so the old concerns' scripts go too: on
+# its last run the previous devbox-converge still dispatches devbox-opencode
+# and devbox-vercel-gateway after this step, and with their scripts gone it
+# skips them instead of reinstalling OpenCode. Under the dev home, removal runs
+# as the dev user (see prune_codex_releases). Left on purpose: the dev's own
+# OpenCode config and sessions (~/.config/opencode, ~/.local/share/opencode,
+# the rest of ~/.opencode) and any ~/.local/bin/opencode that is not the
+# fleet's link.
+remove_retired_agent_setups() {
+  local path tmp removed=false
+
+  for path in \
+      "$RETIRED_BIN_DIR/devbox-vercel-gateway" \
+      "$RETIRED_BIN_DIR/devbox-opencode" \
+      "$RETIRED_BIN_DIR/devbox-opencode-vertex.mjs" \
+      "$RETIRED_ETC_DIR" \
+      "$RETIRED_STATE_DIR/opencode-installed" \
+      "$RETIRED_STATE_DIR/opencode-reload-pending"; do
+    if [ -e "$path" ]; then
+      rm -rf "$path" || return 1
+      removed=true
+    fi
+  done
+
+  path="$DEV_HOME/.local/bin/opencode"
+  if [ -L "$path" ] && [ "$(readlink "$path")" = "$DEV_HOME/.opencode/bin/opencode" ]; then
+    sudo -u "$DEV_USER" -H rm -rf "$path" || return 1
+    removed=true
+  fi
+  for path in \
+      "$DEV_HOME/.opencode/bin" \
+      "$DEV_HOME/.config/devbox-opencode" \
+      "$DEV_HOME/.config/vercel-ai-gateway"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      sudo -u "$DEV_USER" -H rm -rf "$path" || return 1
+      removed=true
+    fi
+  done
+
+  # The wrappers go last, once Paseo has reloaded without their providers: a
+  # failed reload keeps them, and with them the next converge's retry.
+  if [ -e "$RETIRED_BIN_DIR/vclaude" ] || [ -e "$RETIRED_BIN_DIR/vcodex" ] \
+      || jq -e '.agents.providers | type == "object" and (has("vclaude") or has("vcodex"))' \
+        "$PASEO_CONFIG_FILE" >/dev/null 2>&1; then
+    if [ -f "$PASEO_CONFIG_FILE" ]; then
+      tmp="$(mktemp "$PASEO_CONFIG_DIR/.config.json.XXXXXX")" || return 1
+      if ! jq -e 'type == "object"' "$PASEO_CONFIG_FILE" >/dev/null 2>&1 \
+          || ! jq 'del(.agents.providers.vclaude, .agents.providers.vcodex)' \
+            "$PASEO_CONFIG_FILE" > "$tmp" \
+          || ! chown "$DEV_USER:$DEV_USER" "$tmp" \
+          || ! chmod 0600 "$tmp" \
+          || ! mv -f "$tmp" "$PASEO_CONFIG_FILE"; then
+        echo "retired-agents: could not drop the gateway providers from $PASEO_CONFIG_FILE" >&2
+        rm -f "$tmp"
+        return 1
+      fi
+      if [ -x "$PASEO_BIN" ] \
+          && ! (cd "$DEV_HOME" && sudo -u "$DEV_USER" -H env HOME="$DEV_HOME" \
+            "$PASEO_BIN" reload --json >/dev/null); then
+        echo "retired-agents: Paseo did not reload; retrying on the next converge" >&2
+        return 1
+      fi
+    fi
+    rm -f "$RETIRED_BIN_DIR/vclaude" "$RETIRED_BIN_DIR/vcodex" || return 1
+    removed=true
+  fi
+
+  if [ "$removed" = true ]; then
+    echo "retired-agents: removed the Vercel AI Gateway wrappers and OpenCode"
+  fi
 }
 
 install_vscode_launcher() {
@@ -1673,8 +1795,10 @@ run_tool system-node ensure_system_node
 run_tool nvm-dev-node ensure_nvm_and_dev_node
 run_tool claude-code ensure_claude_code
 run_tool codex-cli ensure_codex_cli
+run_tool antigravity-cli ensure_antigravity_cli
 run_tool codex-connectors ensure_codex_connectors_file
 run_tool paseo ensure_paseo
+run_tool retired-agents remove_retired_agent_setups
 run_tool vscode ensure_vscode
 run_tool agent-plugins ensure_agent_plugins
 run_tool tmux-plugins ensure_tmux_plugins

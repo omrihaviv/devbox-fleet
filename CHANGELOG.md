@@ -22,6 +22,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Antigravity CLI (`agy`) on every box. A new `antigravity-cli` toolchain
+  step installs it with the vendor's `install.sh` (as `dev`) wherever
+  `~/.local/bin/agy` is missing, and runs `agy update` on every converge, so
+  idle boxes stay current. A box that already has `agy` is only updated,
+  never reinstalled. Update failures warn and retry on the next converge.
+  `AGY_ADC_AUTH=1 agy` runs it on Vertex AI as the box's service account,
+  billed to the project, through the `devboxVertexPredict` custom role
+  (`aiplatform.endpoints.predict` only), which Terraform now manages in
+  `gcp/iam.tf`.
 - The steered Chrome is now a visible browser window that devs see and drive
   over VNC, rolled out by convergence (canary → promote, no rebuild). A new
   `steered-display` toolchain step installs TigerVNC and openbox, runs the
@@ -65,6 +74,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Bedrock defaults: offered in bclaude's `/model` picker and Paseo's
   Claude (Bedrock) provider, and pinned as Claude Code's "sonnet" alias via
   `ANTHROPIC_DEFAULT_SONNET_MODEL`.
+
+### Removed
+
+- The Vercel AI Gateway wrappers (`vclaude`/`vcodex`, their Paseo providers,
+  and the `vercel_ai_gateway` variable) and the OpenCode setup with its
+  keyless Vertex plugin. A new `retired-agents` toolchain step removes what
+  they left on each box, including each dev's
+  `~/.config/vercel-ai-gateway` key directory and the fleet-installed
+  OpenCode binary; devs' own OpenCode config and sessions stay. Revoke the
+  per-dev gateway keys in the Vercel dashboard. The Vertex AI API and the
+  devbox service account's `devboxVertexPredict` grant stay, now for `agy`
+  (see Added).
 
 ### Security
 

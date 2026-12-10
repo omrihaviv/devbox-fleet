@@ -40,10 +40,14 @@ Want more repos cloned into `~/work/`? Add them to `~/.devbox-repos` (one `owner
 ### Claude Code and Bedrock
 
 **`claude`** is preinstalled and self-updates. It runs on your own personal
-account, so run `/login` as usual. The box also runs `claude update` (and
-`codex update`, where Codex is installed) on its 8-hourly converge, so even an
-idle box stays current; old Codex releases are pruned automatically so they
-can't fill your disk.
+account, so run `/login` as usual. **`agy`** (Google's Antigravity CLI) is
+preinstalled too and also runs on your own account; start it as
+`AGY_ADC_AUTH=1 agy` to run on the fleet's Google Cloud project (Vertex AI,
+company-billed) instead. It then signs in as the box, unless you have run
+`gcloud auth application-default login`, which takes precedence. The box also runs
+`claude update`, `agy update` (and `codex update`, where Codex is installed) on
+its 8-hourly converge, so even an idle box stays current; old Codex releases
+are pruned automatically so they can't fill your disk.
 
 If your admin enabled **Bedrock federation** for the fleet, your box also has
 **`bclaude`**: it runs Claude Code on **Amazon Bedrock** through a shared
@@ -60,33 +64,6 @@ agent. It appears only after you restart the managed daemon with
 `sudo systemctl restart paseo`—Paseo reads its config once at startup. Paseo's
 plain **Claude** entry still uses your personal login, and **Codex** is
 already on Bedrock via `~/.codex/config.toml`.
-
-### Vercel AI Gateway (`vclaude` / `vcodex`)
-
-If your admin enabled the gateway wrappers, your box has **`vclaude`** and
-**`vcodex`**: the same Claude Code and Codex, routed through
-[Vercel AI Gateway](https://vercel.com/docs/ai-gateway) with your own gateway
-key instead of your personal login. Plain `claude` and `codex` are untouched.
-
-One-time setup — paste the key your admin gave you (it starts with `vck_`):
-
-```bash
-echo 'vck_...' > ~/.config/vercel-ai-gateway/api-key
-```
-
-The file already exists, empty, at mode 600. Until it holds a key, `vclaude`
-and `vcodex` exit with a hint, and Paseo lists **Codex (Vercel Gateway)** as
-`error` (its diagnostic shows the same hint). After pasting, run
-`paseo provider diagnostic vcodex` once so Paseo re-probes and the status
-clears. `vcodex` starts on the fleet's default gateway model; pick another
-with `-m provider/model`, or `/model` inside either tool.
-
-Paseo offers **Claude (Vercel Gateway)** and **Codex (Vercel Gateway)** next
-to the regular providers. Two caveats: claude.ai org connectors do not load in
-a `vclaude` session (a gateway token replaces the claude.ai login for that
-session), and choosing a model with `/model` in `vclaude` saves it as your
-default for plain `claude` too — press `s` in the picker for a session-only
-choice.
 
 ### Mosh and tmux
 

@@ -4,9 +4,10 @@
 # lockout on a bad apply). Terraform manages the EXPLICIT breakglass grants
 # so they survive a later narrowing of owner, plus the instance SA.
 
-# Instance identity for every devbox. Grants are telemetry + runtime-bundle
-# reads ONLY (objectViewer is bucket-scoped in runtime.tf) — a compromised
-# box cannot see or touch the fleet.
+# Instance identity for every devbox. Grants are telemetry, runtime-bundle
+# reads (objectViewer is bucket-scoped in runtime.tf), and Vertex AI
+# prediction (below) ONLY — a compromised box cannot see or touch the fleet,
+# though it can spend on Vertex models.
 resource "google_service_account" "devbox_instance" {
   account_id   = "devbox-instance"
   display_name = "Devbox instance identity (telemetry + runtime bundle reads)"
@@ -22,6 +23,47 @@ resource "google_project_iam_member" "instance_log_writer" {
   project = var.gcp_project_id
   role    = "roles/logging.logWriter"
   member  = "serviceAccount:${google_service_account.devbox_instance.email}"
+}
+
+# ----- Vertex AI prediction for the instance SA -----
+# Lets agy (Antigravity CLI) run with AGY_ADC_AUTH=1 on a box without personal
+# ADC: it signs in as this SA and bills model calls to the project. Predict
+# only, no Vertex resource management; any process on any devbox can use it.
+
+resource "google_project_service" "vertex_ai" {
+  project            = var.gcp_project_id
+  service            = "aiplatform.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_iam_custom_role" "devbox_vertex_predict" {
+  project     = var.gcp_project_id
+  role_id     = "devboxVertexPredict"
+  title       = "Devbox Vertex prediction"
+  description = "Make model requests from devboxes without managing Vertex resources."
+  permissions = ["aiplatform.endpoints.predict"]
+}
+
+resource "google_project_iam_member" "instance_vertex_predict" {
+  project = var.gcp_project_id
+  role    = google_project_iam_custom_role.devbox_vertex_predict.name
+  member  = "serviceAccount:${google_service_account.devbox_instance.email}"
+}
+
+# Created by the retired OpenCode setup; renamed in state, never recreated.
+moved {
+  from = google_project_service.opencode_vertex[0]
+  to   = google_project_service.vertex_ai
+}
+
+moved {
+  from = google_project_iam_custom_role.opencode_vertex[0]
+  to   = google_project_iam_custom_role.devbox_vertex_predict
+}
+
+moved {
+  from = google_project_iam_member.opencode_vertex[0]
+  to   = google_project_iam_member.instance_vertex_predict
 }
 
 # ----- Breakglass grant set — explicit, survives owner narrowing -----

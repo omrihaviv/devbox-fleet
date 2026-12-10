@@ -340,21 +340,6 @@ DEVBOX_RUNTIME_BUCKET=$(terraform -chdir=gcp output -raw runtime_bucket) \
   temporary AWS credentials; this setting removes client configuration and
   does not revoke the AWS role's IAM trust. The optional `aws-federation/` root
   remains available; restore its role ARN and roll out again to re-enable.
-- **Enable or disable the Vercel AI Gateway wrappers.** Set
-  `vercel_ai_gateway = {}` (or `{ codex_model = "<provider>/<model>" }`) in
-  `gcp/terraform.tfvars` and roll out through the canary → promote flow above.
-  Convergence publishes `/usr/local/bin/vclaude` and `/usr/local/bin/vcodex`,
-  registers **Claude (Vercel Gateway)** and **Codex (Vercel Gateway)** in
-  Paseo, and pre-creates `~/.config/vercel-ai-gateway/api-key` empty at mode
-  0600. The key is per developer: mint one per dev in the Vercel dashboard (or
-  `vercel ai-gateway api-keys create`, with a budget), hand it over out of band,
-  and the dev pastes it into that file — nothing secret rides the manifest.
-  Plain `claude`/`codex`, `~/.claude/settings.json`, and `~/.codex/config.toml`
-  are untouched. Setting the variable back to `null` removes the wrappers and
-  Paseo providers on the next converge; the key file is left in place. Verify a
-  canary with `ls -l /usr/local/bin/vclaude /usr/local/bin/vcodex`,
-  `stat -c '%a %U' ~/.config/vercel-ai-gateway/api-key` (600 dev), and
-  `paseo provider ls` listing both gateway providers.
 - **Resize `machine_type`.** Change it in tfvars, `terraform -chdir=gcp apply`. `allow_stopping_for_update = true` stops and restarts the instance in place — NOT a rebuild (no generation bump, no key rotation, data disk untouched).
 - **Grow the data disk.** Raise `data_disk_gb` in tfvars (grow-only — GCE rejects shrinks), `terraform -chdir=gcp apply`, then extend the filesystem on the box:
   ```bash
@@ -483,8 +468,12 @@ for those versions when an immediate update is needed.
 Every converge (00:00, 08:00, 16:00 UTC, plus jitter) runs the vendors' own
 updaters as `dev` — never as root: `claude update` on boxes whose Claude
 Code passes the install contract, and `codex update` with
-`CODEX_NON_INTERACTIVE=1` on boxes whose `codex-cli-installed` marker exists.
-Both run under `timeout -k 30 300`. The CLIs still self-update when a dev
+`CODEX_NON_INTERACTIVE=1` on boxes whose `codex-cli-installed` marker exists,
+and `agy update` on every box. All three run under `timeout -k 30 300`. Unlike
+Codex, the Antigravity CLI is installed on every box where
+`~/.local/bin/agy` is missing (vendor `install.sh`, run as `dev`); a box that
+already has it is only updated, never reinstalled. `agy update` replaces that
+one binary in place, so there is nothing to prune. The CLIs still self-update when a dev
 launches them; the scheduled step only closes the gap on idle boxes.
 
 Updates are **non-fatal**. A failure logs a `WARN: … update failed …; the next
@@ -495,7 +484,9 @@ so a box stuck on an old CLI shows up in the journal, not in monitoring. The
 one exception: after a Claude update the install contract is re-verified, and
 if it now fails the marker is invalidated and that converge fails
 (`ERROR: claude-code failed`), so the normal repair path reinstalls on the
-next run.
+next run. An `agy` that no longer runs after its update also fails the
+converge (`ERROR: antigravity-cli failed`), but nothing reinstalls over an
+existing `agy`: check the box by hand.
 
 `claude update` installs into `~/.local/share/claude/versions/<ver>` and swaps
 the `~/.local/bin/claude` symlink, so running sessions keep the binary they
@@ -603,6 +594,7 @@ By baseline:
 - **Every tailnet member reaches ports 3000 and 3005 on every devbox** (`shared_dev_ports_rule`) — the shared dev-preview ports. Developers listed in a machine’s `shared_with` also have the owner’s all-port and SSH access on that machine.
 - **Every devbox tag carries the `funnel` node attribute** (`funnel_node_attrs` in `gcp/tailscale-acl.tf`), so any dev can expose a port on their own box to the **public internet** with Tailscale Funnel — a documented dev feature, not an accident. The same attribute is granted to `autogroup:member`, so it also covers each member's own untagged devices (the devbox tags are listed explicitly because `autogroup:member` excludes tagged nodes). If you do not want that reach, remove `funnel_node_attrs` from the rendered document and re-apply — note that this also breaks `tests/gcp-tailscale-test.sh`, which asserts the rendered ACL contains `funnel`; drop that assertion in the same change.
 - Chrome runs with `--remote-allow-origins=*` (in the `chrome-steered.service` unit written by the boot template). This relaxes Chrome's CDP **WebSocket Origin check** on `/devtools/page/<id>` upgrades — without it, the DevTools UI on a laptop cannot drive remote pages. It does NOT relax Chrome's **DNS-rebinding Host guard** on the HTTP discovery endpoints (`/json/*`); that guard hard-codes the allowed `Host:` to `localhost` or an IP literal and has no Chrome flag to extend it. Devs must therefore point `chrome://inspect` at the box's Tailscale IPv4 (e.g. `100.x.y.z:9222`), not the MagicDNS hostname.
+- **Every devbox can call Vertex AI models on the project's bill.** The instance SA holds `devboxVertexPredict` (`aiplatform.endpoints.predict` only; `gcp/iam.tf`) so devs can run `AGY_ADC_AUTH=1 agy` on Vertex without a personal login. Any process on any box can fetch that SA's token from the metadata server, and Vertex attributes the calls to the SA, not to a person. To remove it, delete `google_project_iam_member.instance_vertex_predict` and apply.
 
 To **tighten** so admins cannot reach `:9222` or `:5901`: in `gcp/tailscale-acl.tf`, replace `admin_acl_rule`'s `tag:devbox-<key>:*` destination with the explicit port set admins should keep — e.g. `tag:devbox-<key>:22` for SSH only — and re-apply. Each dev's own per-machine rule is unaffected, so this costs admins port reach, not SSH. Breakglass over IAP is unaffected either way.
 

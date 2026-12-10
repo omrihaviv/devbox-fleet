@@ -34,7 +34,7 @@ flowchart LR
 - **Fully managed** — devs are entries in a tfvars map; one apply adds a
   box, its disks, snapshots, monitoring, and Tailscale access. Machine
   size, disks, and swap are chosen per machine.
-- **Agent-ready out of the box** — Claude Code, Codex CLI, and two Chrome
+- **Agent-ready out of the box** — Claude Code, Codex CLI, Antigravity CLI, and two Chrome
   DevTools MCP servers preinstalled and wired up at first login, plus a
   shared Chrome you can watch and drive over VNC while the agent works.
 - **Reachable from anywhere, exposed to almost nothing** — Tailscale SSH
@@ -48,14 +48,10 @@ flowchart LR
   their vendor repos and are **not promotion-gated**.
 - **Optional Amazon Bedrock** — boxes federate their GCP identity into one
   AWS role; no AWS keys on any box.
-- **Optional Vercel AI Gateway** — `vclaude` / `vcodex` wrappers and matching
-  Paseo providers route Claude Code and Codex through Vercel AI Gateway with a
-  per-developer key the dev pastes on the box; plain `claude`/`codex` stay on
-  personal logins.
 
 ## What's on every box
 
-Claude Code · Codex CLI · Chrome + DevTools MCP (ephemeral & steerable, with a VNC view) ·
+Claude Code · Codex CLI · Antigravity CLI (`agy`) · Chrome + DevTools MCP (ephemeral & steerable, with a VNC view) ·
 Docker + Compose · Node (NVM) · gh · AWS CLI · VS Code for the web · tmux +
 resurrect/continuum · mosh · [Paseo](https://github.com/getpaseo/paseo) ·
 earlyoom memory guardrails
