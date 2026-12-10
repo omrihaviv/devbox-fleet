@@ -138,7 +138,7 @@ sudo systemctl status paseo
 sudo systemctl restart paseo
 ```
 
-Add the daemon as a direct connection in Paseo using `http://<machine>.<tailnet>.ts.net:6767` — print the box's exact DNS name with `tailscale status --json | jq -r '.Self.DNSName'` — or use the address from `tailscale ip -4` with port `6767`. The daemon listens only on the box's Tailscale IPv4 address; Paseo's hosted relay is disabled. There is no separate Paseo password for now, so the existing tailnet policy—your Tailscale identity can reach your machine, and devbox admins can reach every machine—is the access boundary.
+Add the daemon as a direct connection in Paseo using `http://<machine>.<tailnet>.ts.net:6767` — print the box's exact DNS name with `tailscale status --json | jq -r '.Self.DNSName'` — or use the address from `tailscale ip -4` with port `6767`. The daemon listens only on the box's Tailscale IPv4 address; Paseo's hosted relay is disabled. There is no separate Paseo password for now, so the existing tailnet policy—your Tailscale identity and developers explicitly granted access to your machine can reach its daemon, and devbox admins can reach every machine—is the access boundary.
 
 The service restarts Paseo if it exits and brings it back after every
 reboot, so do not use `paseo daemon stop` for a lasting stop—systemd

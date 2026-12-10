@@ -123,6 +123,7 @@ variable "devs" {
       data_disk_gb = optional(number)
       swap_gib     = optional(number)
       extra_repos  = optional(list(string), [])
+      shared_with  = optional(set(string), [])
     }))
   }))
   default = {}
@@ -158,6 +159,14 @@ variable "devs" {
   validation {
     condition     = alltrue([for u in var.devs : length(u.machines) > 0])
     error_message = "Each user must declare at least one machine."
+  }
+  validation {
+    condition = alltrue(flatten([
+      for d in var.devs : [
+        for m in d.machines : length(setsubtract(m.shared_with, keys(var.devs))) == 0
+      ]
+    ]))
+    error_message = "Machine shared_with entries must be developer keys in devs."
   }
   # Flattened-key collision guard (hyphen ambiguity: user 'a-b'+machine 'c'
   # vs user 'a'+machine 'b-c'). merge() in locals.tf silently drops dups —

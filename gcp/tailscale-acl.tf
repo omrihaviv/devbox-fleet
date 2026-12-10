@@ -11,8 +11,8 @@
 #
 # Structure: per-machine tags owned by autogroup:admin +
 # tag:devbox-key-minter (the OAuth client's delegating tag — OAuth clients
-# don't support tag wildcards); per-machine packet + SSH rules (owner email →
-# own machines, user `dev`); group:devbox-admins reaches every devbox and each
+# don't support tag wildcards); per-machine packet + SSH rules (owner and shared_with developers →
+# that machine, user `dev`); group:devbox-admins reaches every devbox and each
 # admin's own user-owned devices; team preview ports; funnel node-attrs
 # (autogroup:member EXCLUDES tagged nodes, so devbox tags are listed
 # explicitly).
@@ -29,9 +29,9 @@ locals {
   )
 
   per_machine_acl_rules = [
-    for k, email in local.acl_machines : {
+    for k, emails in local.acl_machines : {
       action = "accept"
-      src    = [email]
+      src    = emails
       dst    = ["tag:devbox-${k}:*"]
     }
   ]
@@ -68,7 +68,7 @@ locals {
         accept = ["${admin_email}:22"]
       }],
       [
-        for other_email in distinct(values(local.acl_machines)) : {
+        for other_email in distinct(flatten(values(local.acl_machines))) : {
           src  = other_email
           deny = ["${admin_email}:22"]
         } if other_email != admin_email
@@ -84,9 +84,9 @@ locals {
   ]
 
   per_machine_ssh_rules = [
-    for k, email in local.acl_machines : {
+    for k, emails in local.acl_machines : {
       action = "accept"
-      src    = [email]
+      src    = emails
       dst    = ["tag:devbox-${k}"]
       users  = ["dev"]
     }

@@ -4,6 +4,7 @@ mock_provider "tailscale" {}
 
 variables {
   gcp_project_id       = "example-test"
+  gcp_region           = "us-central1"
   ubuntu_2404_image    = "ubuntu-2404-noble-amd64-v20260707"
   ops_agent_version    = "test"
   manage_tailscale_acl = true
@@ -36,6 +37,49 @@ variables {
   tailscale_oauth_client_secret = "test"
   tailscale_tailnet             = "example.test"
   devbox_admins_group           = "devbox-admins@example.test"
+}
+
+run "share_one_machine_with_another_developer" {
+  command = plan
+
+  variables {
+    devs = {
+      owner = {
+        github_user     = "owner"
+        tailscale_email = "owner@example.test"
+        machines = {
+          primary = { zone = "us-central1-a" }
+          shared  = { zone = "us-central1-a", shared_with = ["guest"] }
+        }
+      }
+      guest = {
+        github_user     = "guest"
+        tailscale_email = "guest@example.test"
+        machines        = { primary = { zone = "us-central1-a" } }
+      }
+    }
+  }
+
+  plan_options {
+    target = [tailscale_acl.devbox]
+  }
+
+  assert {
+    condition = [for rule in jsondecode(tailscale_acl.devbox[0].acl).acls : rule.dst if contains(rule.src, "guest@example.test")] == [
+      ["tag:devbox-guest:*"], ["tag:devbox-owner-shared:*"]
+    ]
+    error_message = "The guest must have all-port access only to their own and the explicitly shared machine."
+  }
+
+  assert {
+    condition = [for rule in jsondecode(tailscale_acl.devbox[0].acl).ssh : rule if rule.dst == ["tag:devbox-owner-shared"]] == [{
+      action = "accept"
+      src    = ["owner@example.test", "guest@example.test"]
+      dst    = ["tag:devbox-owner-shared"]
+      users  = ["dev"]
+    }] && alltrue([for rule in jsondecode(tailscale_acl.devbox[0].acl).ssh : !contains(rule.src, "guest@example.test") if contains(rule.dst, "tag:devbox-owner")])
+    error_message = "The owner and guest must be able to SSH as dev on the shared machine, with the owner's primary machine still private."
+  }
 }
 
 run "admins_can_reach_only_their_own_user_devices" {

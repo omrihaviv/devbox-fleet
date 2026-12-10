@@ -10,7 +10,7 @@ locals {
       (mname == "primary" ? uname : "${uname}-${mname}") => {
         owner           = uname
         github_user     = u.github_user
-        tailscale_email = u.tailscale_email
+        tailscale_users = distinct(concat([u.tailscale_email], [for dev in m.shared_with : var.devs[dev].tailscale_email]))
         zone            = m.zone
         generation      = m.generation
         machine_type    = coalesce(m.machine_type, var.machine_type)
@@ -23,11 +23,11 @@ locals {
   ]...)
 
   # Union of live GCP machines and the machines in var.external_machines,
-  # key → owner email.
+  # key → identities with owner-equivalent machine access.
   # This is the domain of every ACL construct: the GCP root is the SOLE
   # ACL writer and must render rules for machines it does not manage.
   acl_machines = merge(
-    { for k, m in local.machines : k => m.tailscale_email },
-    var.external_machines,
+    { for k, m in local.machines : k => m.tailscale_users },
+    { for k, email in var.external_machines : k => [email] },
   )
 }

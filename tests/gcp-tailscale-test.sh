@@ -27,6 +27,10 @@ assert_contains "$ACL" 'autogroup:member'
 assert_contains "$ACL" ':3000,3005'
 assert_contains "$ACL" 'funnel'
 
+# The runbook explains the local privilege level of machine sharing.
+assert_contains "$RUNBOOK" 'shared_with = ["bob"]'
+assert_contains "$RUNBOOK" 'passwordless sudo'
+
 # Keys: per GCP machine only, lockstep-replaced.
 assert_contains "$KEYS" 'reusable      = true'
 assert_contains "$KEYS" 'ephemeral     = false'
