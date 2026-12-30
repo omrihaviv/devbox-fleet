@@ -1,0 +1,117 @@
+#!/usr/bin/node
+// One private OAuth cache per developer. No login during agent startup.
+'use strict';
+const {spawn} = require('node:child_process');
+const {createHash} = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const {createInterface} = require('node:readline');
+
+process.umask(0o077);
+const login = process.argv[2] === 'login';
+const auth = path.resolve(__dirname, '../auth');
+const serverUrl = 'https://mcp.clickup.com/mcp';
+// Match mcp-remote's cache key for this URL without any extra OAuth parameters.
+const key = createHash('md5').update(serverUrl).digest('hex');
+const token = path.join(auth, 'mcp-remote-v1', key + '_tokens.json');
+let previous;
+try {
+  if (fs.existsSync(token)) previous = JSON.parse(fs.readFileSync(token, 'utf8'));
+} catch {
+  console.error('Cannot read the ClickUp login. Run devbox-integrations disconnect clickup and sign in again.');
+  process.exit(1);
+}
+if (!login && (typeof previous?.access_token !== 'string' || !previous.access_token.trim())) {
+  console.error('Sign in to ClickUp with devbox-integrations login first.');
+  process.exit(1);
+}
+// Changing the requested scope invalidates a cached grant. The pilot requested
+// read, but ClickUp returned read/write. Preserve the request for that grant.
+const scope = previous?.requested_scope === 'read' ? 'read' : 'read write';
+const entry = path.join(__dirname, 'node_modules/mcp-remote/dist', login ? 'client.js' : 'proxy.js');
+// Only explicit login may start OAuth. Expand the bearer inside the child so
+// the credential never appears in process arguments, even on a rejected grant.
+const env = {...process.env, MCP_REMOTE_CONFIG_DIR: auth};
+if (!login) env.CLICKUP_MCP_TOKEN = previous.access_token;
+const args = login
+  ? ['23147', '--static-oauth-client-metadata', JSON.stringify({scope}), '--auth-timeout', '900']
+  : ['--silent', '--no-oauth', '--header', 'Authorization: Bearer ${CLICKUP_MCP_TOKEN}'];
+const proxy = spawn(process.execPath, [entry, serverUrl, ...args, '--transport', 'http-only'], {
+  env,
+  stdio: login ? ['ignore','pipe','pipe'] : ['pipe','pipe','inherit'],
+});
+const lines = input => createInterface({input, crlfDelay: Infinity});
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => proxy.kill(signal));
+
+if (login) {
+  // The diagnostic client prints its complete tool and resource responses.
+  // Pass through only the interactive authorization link.
+  let connected = false;
+  for (const stream of [proxy.stderr, proxy.stdout]) {
+    lines(stream).on('line', line => {
+      const url = line.match(/https:\/\/mcp\.clickup\.com\/oauth\/authorize\?\S+/);
+      if (url) console.log('Open this link in the devbox browser:\n' + url[0]);
+      if (line.includes('Connected successfully!')) connected = true;
+    });
+  }
+  proxy.on('close', code => {
+    if (code !== 0 || !connected) {
+      console.error('ClickUp sign-in failed. Check the browser callback and retry.');
+      process.exitCode = 1;
+    }
+  });
+} else {
+  serve();
+}
+
+// MCP stdio carries one object per line. Never echo a malformed line, which
+// could contain credentials or task content.
+function parseMessage(line) {
+  if (!line.trim()) return;
+  try {
+    const msg = JSON.parse(line);
+    if (msg && typeof msg === 'object' && !Array.isArray(msg)) return msg;
+  } catch {
+    console.error('Ignoring malformed ClickUp MCP message.');
+  }
+}
+
+function serve() {
+  const allowed = new Set(`
+    create_task update_task
+    get_task filter_tasks get_custom_fields get_user search search_reminders
+    get_task_comments get_threaded_comments get_workspace_hierarchy get_workspace_members
+    find_member_by_name resolve_assignees get_personal_priorities get_space get_list get_list_location get_folder
+    list_document_pages get_document_pages list_document_page_attachments
+    download_document_page_attachment download_task_attachment
+    get_chat_channels get_chat_channel_messages get_chat_message get_chat_message_replies
+    get_current_time_entry get_time_entries get_task_time_in_status get_bulk_tasks_time_in_status
+    get_operators get_schema
+  `.trim().split(/\s+/).map(name => 'clickup_' + name));
+
+  const send = (out, msg) => out.write(JSON.stringify(msg) + '\n');
+  const client = lines(process.stdin);
+  client.on('line', line => {
+    const msg = parseMessage(line);
+    if (!msg) return;
+    if (msg.method === 'tools/call' && !allowed.has(msg.params?.name)) {
+      if (msg.id != null) send(process.stdout, {jsonrpc: '2.0', id: msg.id,
+        error: {code: -32601, message: 'This ClickUp tool is disabled on this devbox.'}});
+      return;
+    }
+    send(proxy.stdin, msg);
+  });
+  lines(proxy.stdout).on('line', line => {
+    const msg = parseMessage(line);
+    if (!msg) return;
+    if (Array.isArray(msg.result?.tools))
+      msg.result.tools = msg.result.tools.filter(tool => allowed.has(tool?.name));
+    send(process.stdout, msg);
+  });
+  client.on('close', () => proxy.stdin.end());
+  proxy.on('close', code => {
+    if (code) console.error('ClickUp connection failed. If access expired, run devbox-integrations login and select 5.');
+    process.stdin.destroy();
+    process.exitCode = code ?? 1;
+  });
+}

@@ -14,11 +14,11 @@ toolchain = {
   # manifest can resolve a newer package on a later converge. Mirror the
   # packages and set retained exact versions if reproducibility is required.
   gh_version                  = "latest"
-  system_node_version         = "22.14.0-1nodesource1"
+  system_node_version         = "26.15.1-1nodesource1"
   nvm_version                 = "0.40.3"
   # sha256 of https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh
   nvm_install_sha256          = "2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f"
-  node_version                = "22.14.0"
+  node_version                = "26.15.1"
   google_chrome_version       = "latest"
   chrome_devtools_mcp_version = "0.6.0"
   vscode_version              = "latest"

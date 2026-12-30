@@ -252,7 +252,7 @@ case "$*" in
   *"nvm --version"*)
     echo "$DEVBOX_NVM_VERSION"
     ;;
-  *"nvm install"*)
+  *"nvm install"*|*"nvm alias default"*)
     echo "sudo $*" >> "$DEVBOX_TEST_LOG"
     ;;
   *"timeout -k 30 300 ${CODEX_BIN:-/__unset_codex__} update"*)
@@ -525,6 +525,10 @@ case "$*" in
     fi
     shift 5
     HOME="$DEV_HOME" "$@"
+    ;;
+  "-u $DEV_USER -H env HOME=$DEV_HOME $DEVBOX_INSTALL_DIR/devbox-integrations "*)
+    [ "$PWD" = "$DEV_HOME" ] || exit 1
+    echo "integration ${!#}" >> "$DEVBOX_TEST_LOG"
     ;;
   *"timeout -k 30 300 ${AGY_BIN:-/__unset_agy__} update"*)
     echo "agy update" >> "${DEVBOX_TEST_AGY_LOG:-/dev/null}"
@@ -1046,6 +1050,8 @@ test_matching_versions_are_noop() {
     "$workdir/data" \
     "$workdir/var/lib/containerd"
   printf '# fake nvm\n' > "$workdir/home/.nvm/nvm.sh"
+  mkdir -p "$workdir/home/.nvm/versions/node/v22.0.0/bin"
+  : > "$workdir/home/.nvm/versions/node/v22.0.0/bin/corepack"
   : > "$workdir/npm/@anthropic-ai/claude-code/package.json"
   : > "$workdir/npm/chrome-devtools-mcp/package.json"
   : > "$workdir/npm/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
@@ -1132,6 +1138,9 @@ test_matching_versions_are_noop() {
     "$repo_root/scripts/devbox-toolchain" >"$workdir/toolchain-test.out"
 
   grep -qF "devbox-toolchain complete" "$workdir/toolchain-test.out" || fail "toolchain did not complete"
+  for tool in sentry cx hog gh clickup; do
+    grep -qxF "integration $tool" "$workdir/commands.log" || fail "missing dev-user update for $tool"
+  done
   if [ -f "$workdir/commands.log" ] && grep -Eq 'apt-get .* install|npm install' "$workdir/commands.log"; then
     cat "$workdir/commands.log" >&2
     fail "matching versions should not call apt-get install or npm install"
@@ -1202,6 +1211,91 @@ test_apt_pin_upgrades_older_installed_version() {
 # a plain root-volume dir. The toolchain must stop docker/containerd, discard
 # the old store, bind-mount /data/containerd over it, and persist the fstab
 # entry.
+# Runs the real dev-user commands against a fake nvm whose Node ships npm but,
+# like Node 25+, no Corepack.
+run_nvm_step() {
+  local workdir="$1"
+  local function_file="$workdir/ensure-nvm.sh"
+  local bin="$workdir/home/.nvm/versions/node/v26.0.0/bin"
+
+  mkdir -p "$workdir/fake-bin" "$bin"
+  {
+    grep '^COREPACK_VERSION=' "$repo_root/scripts/devbox-toolchain" || true
+    for fn in shell_quote ensure_nvm_and_dev_node; do
+      sed -n "/^${fn}()/,/^}/p" "$repo_root/scripts/devbox-toolchain"
+    done
+  } > "$function_file"
+  grep -q '^ensure_nvm_and_dev_node()' "$function_file" || fail "could not extract ensure_nvm_and_dev_node"
+
+  cat > "$workdir/home/.nvm/nvm.sh" <<'EOF'
+nvm() {
+  if [ "$1" = --version ]; then echo 0.40.0; else echo "nvm $*" >> "$DEVBOX_TEST_LOG"; fi
+}
+EOF
+  cat > "$workdir/fake-bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = -u ] && [ "$2" = "$DEV_USER" ] && [ "$3" = -H ] || exit 1
+shift 3
+HOME="$DEV_HOME" exec "$@"
+EOF
+  cat > "$bin/npm" <<'EOF'
+#!/usr/bin/env bash
+echo "npm $* cwd=$PWD" >> "$DEVBOX_TEST_LOG"
+[ "${DEVBOX_TEST_NPM_FAIL:-0}" = 0 ] || exit 1
+touch "$(dirname "$0")/corepack" "$(dirname "$0")/pnpm" "$(dirname "$0")/yarn"
+EOF
+  chmod 0755 "$workdir/fake-bin/sudo" "$bin/npm"
+
+  env \
+    DEVBOX_TEST_LOG="$workdir/commands.log" \
+    DEV_USER="$(id -un)" \
+    DEV_HOME="$workdir/home" \
+    DEVBOX_NVM_VERSION=0.40.0 \
+    DEVBOX_NODE_VERSION=26.0.0 \
+    PATH="$workdir/fake-bin:$PATH" \
+    bash -c 'set -euo pipefail; source "$1"; ensure_nvm_and_dev_node' _ "$function_file"
+}
+
+test_nvm_node_gets_corepack_once() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+
+  run_nvm_step "$workdir" >/dev/null || fail "nvm step failed"
+  run_nvm_step "$workdir" >/dev/null || fail "second nvm step failed"
+
+  [ "$(grep -cE "^npm install -g corepack@[0-9.]+ cwd=$workdir/home\$" "$workdir/commands.log")" -eq 1 ] \
+    || fail "corepack must be installed exactly once, from the dev home: $(cat "$workdir/commands.log")"
+  [ "$(sed -n '2p' "$workdir/commands.log" | cut -d' ' -f1)" = npm ] \
+    || fail "corepack must be in place before the default Node moves"
+  grep -qx 'nvm alias default 26.0.0' "$workdir/commands.log" || fail "default Node was not set"
+}
+
+test_nvm_node_keeps_dev_installed_pnpm() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+
+  mkdir -p "$workdir/home/.nvm/versions/node/v26.0.0/bin"
+  printf 'dev pnpm\n' > "$workdir/home/.nvm/versions/node/v26.0.0/bin/pnpm"
+  run_nvm_step "$workdir" >/dev/null || fail "nvm step failed"
+
+  ! grep -q '^npm ' "$workdir/commands.log" || fail "npm refuses to replace the dev's own pnpm (EEXIST)"
+  grep -qx 'dev pnpm' "$workdir/home/.nvm/versions/node/v26.0.0/bin/pnpm" || fail "the dev's pnpm was replaced"
+  grep -qx 'nvm alias default 26.0.0' "$workdir/commands.log" || fail "default Node was not set"
+}
+
+test_nvm_node_corepack_failure_keeps_old_default() {
+  local workdir
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' RETURN
+
+  if DEVBOX_TEST_NPM_FAIL=1 run_nvm_step "$workdir" >/dev/null 2>&1; then
+    fail "a failed corepack install must fail the step so the next converge retries"
+  fi
+  ! grep -q 'nvm alias default' "$workdir/commands.log" || fail "the default moved to a Node without pnpm"
+}
+
 test_containerd_migration() {
   local workdir
   workdir="$(mktemp -d)"
@@ -1214,6 +1308,8 @@ test_containerd_migration() {
     "$workdir/data" \
     "$workdir/var/lib/containerd/io.containerd.content.v1.content"
   printf '# fake nvm\n' > "$workdir/home/.nvm/nvm.sh"
+  mkdir -p "$workdir/home/.nvm/versions/node/v22.0.0/bin"
+  : > "$workdir/home/.nvm/versions/node/v22.0.0/bin/corepack"
   : > "$workdir/npm/@anthropic-ai/claude-code/package.json"
   : > "$workdir/npm/chrome-devtools-mcp/package.json"
   : > "$workdir/npm/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
@@ -4157,6 +4253,9 @@ test_tmux_plugins_fetch_failure_fails_and_leaves_conf_alone
 test_matching_versions_are_noop
 test_apt_pin_keeps_newer_installed_version
 test_apt_pin_upgrades_older_installed_version
+test_nvm_node_gets_corepack_once
+test_nvm_node_keeps_dev_installed_pnpm
+test_nvm_node_corepack_failure_keeps_old_default
 test_containerd_migration
 test_claude_contract_accepts_a_good_binary
 test_claude_contract_accepts_the_fable_5_1_minimum_version

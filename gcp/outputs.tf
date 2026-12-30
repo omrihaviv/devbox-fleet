@@ -19,6 +19,8 @@ output "runtime_bucket" {
 output "runtime_manifest_sha256" {
   description = "Sha of the candidate manifest uploaded by this apply. Canary with `scripts/gcp/sync-converge.sh <machine> --manifest-sha <this>`, then promote with `scripts/gcp/promote-runtime.sh <this>`."
   value       = local.runtime_manifest_sha256
+  # Keep the promotion SHA current when applying only the candidate upload.
+  depends_on = [google_storage_bucket_object.runtime_manifest_candidate]
 }
 
 # Renders while manage_tailscale_acl = false, when it is a machine-free

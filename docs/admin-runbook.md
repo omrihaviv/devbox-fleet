@@ -314,6 +314,14 @@ DEVBOX_RUNTIME_BUCKET=$(terraform -chdir=gcp output -raw runtime_bucket) \
   Converge also self-updates before dispatching and keeps running the code it
   started with, so a change that adds a concern becomes active on the second
   converge run — run it twice when canarying.
+- **Move to a new Node major.** Bump `system_node_version` and `node_version`
+  together in `gcp/terraform.tfvars`, then use the canary → promote flow above.
+  Two things differ from other runtime changes. Convergence never downgrades
+  apt packages, so lowering the pin does not bring `/usr/bin/node` back. And it
+  never restarts a running Paseo, so the daemon and the agents it starts stay
+  on the old Node until a reboot or `sudo systemctl restart paseo`, which ends
+  every agent running on that box. The old NVM version stays installed, along
+  with any global npm packages the dev added to it.
 - **Act on a converge alert.** *devbox converge failing (2+ failed runs in
   23h)* stays open, per machine, for as long as that box's timer runs keep
   failing; find the failing step in the instance's syslog (`ERROR:` and
@@ -527,6 +535,93 @@ ssh dev@<name>-devbox '
   sudo journalctl -u devbox-converge --since "26 hours ago" | grep -iE "claude-code|codex-cli"
 '
 ```
+
+### CLI integrations
+
+The runtime ships `devbox-integrations` alongside `devbox-toolchain`.
+Each converge runs five independent steps as `dev` on new and existing
+boxes. Only GitHub CLI is system-wide. The other CLIs live in `~/.local/bin`.
+No keys or logins go into Terraform, the manifest or the scheduled job.
+
+- **GitHub** stays on the existing apt update schedule. The helper reads
+  `gh --version` and installs the [official gh skill](https://github.com/cli/cli/tree/trunk/skills/gh)
+  and its references from that release tag. No GitHub login is required.
+- **Sentry** uses the [official installer](https://cli.sentry.dev/install)
+  and `sentry cli upgrade stable --method curl --no-agent-skills`. Only
+  `sentry` is installed. The installer's legacy `sentry-cli` shim stays
+  in the temporary directory. In `devbox-onboard --integrations`, `1` and `a`
+  request the six read scopes plus [`event:write`](https://docs.sentry.io/api/events/update-an-issue/)
+  to resolve and update issues. The helper checks the active grant, reuses
+  existing issue write access and prompts read-only users to approve the
+  upgrade with `sentry auth refresh --scope`. It verifies access after sign-in.
+- **Coralogix** checks the [latest stable release](https://github.com/coralogix/cx-cli/releases/latest),
+  stages the checksummed `cx` binary and verifies its version before replacing it.
+- **PostHog** checks the [stable manifest](https://releases.posthog.com/hog/latest/manifest.json)
+  and runs the [vendor installer](https://posthog.com/install.sh) for that
+  version when needed. It verifies and replaces `hog` and `hog-worker` together.
+  Older versions of `hog upgrade` can reject the current GitHub release mirror.
+- **ClickUp** stages `mcp-remote` from `scripts/devbox-clickup-lock.json`
+  using `npm ci --ignore-scripts`. The bridge and its dependency versions
+  move together through the normal canary and promotion flow. Convergence
+  preserves the pilot's login and never registers an MCP or initiates OAuth.
+  Only explicit login runs OAuth. Agent sessions use the cached access token
+  with `--no-oauth`, so an expired or revoked grant requires a new sign-in.
+
+Codex reads `~/.agents/skills`. Convergence adds that path to Antigravity's
+`~/.gemini/config/skills.json` and links individual skills into `~/.claude/skills`.
+`sentry-cli` comes from the installed CLI and `cx-telemetry-querying` from the
+matching release tag. The helper disables Coralogix's bulk skill refresh
+once, including on boxes with the vendor's explicit `auto_update_skills = true`
+default. A developer can re-enable it afterward. PostHog publishes
+`querying-posthog-data` and `integration-mcp` independently of `hog`, so
+the helper checks that catalog on every run.
+
+The helper records skill hashes in `~/.local/share/devbox-integrations`.
+It adopts copies that match the current vendor files, the installed Sentry
+or Coralogix release before upgrade, or the verified initial PostHog copies.
+Unrecognized copies and local edits stay in place. To switch one to fleet
+updates, move the personal copy outside the skill directories before the
+next run. Malformed or linked personal configs and conflicting executables
+produce warnings in `journalctl -u devbox-converge`. The helper skips the
+affected configuration or CLI and continues with the other tools.
+
+For a live check before deployment, run `bash tests/live/devbox-integrations.sh`
+as a regular user with the fleet's `gh` package installed. It downloads the vendor releases and checks installation
+and a second update in a temporary home without signing in. A local HTTP
+server rejects a fake ClickUp token to verify the bridge stops without
+starting OAuth. The regular test suite stays offline.
+
+Use the runtime canary and promotion flow above. On the canary run
+`gh --version`, `sentry --version`, `cx --version` and `HOG_CHECK_INSTALL=1 hog --version`
+as `dev`. Check the five skills in fresh agent sessions. A failed update
+with a usable installation warns and retries at the next scheduled run.
+Missing tools or skills after installation fail the step. Vendor releases
+float independently of the runtime. Promoting an older manifest does not
+downgrade or uninstall them.
+
+After promotion, [sync onboarding](#day-2-changes-to-devbox-onboard-no-rebuild)
+to existing boxes for the optional `devbox-onboard --integrations` menu.
+The same menu is available via `devbox-integrations login` as soon as the new
+runtime reaches a box. See [developer sign-in](dev-quickstart.md#cli-integrations).
+
+#### ClickUp canary
+
+On a fresh box check that `~/.local/share/clickup-mcp/serve` is executable
+and no `auth` directory or ClickUp registrations appeared. On an opted-in
+box, verify an authenticated `clickup_get_user` read and check that only
+`clickup_create_task` and `clickup_update_task` are exposed as writes.
+Repeat convergence and confirm the login survives. Test disconnect with
+isolated credentials in `tests/devbox-clickup-test.sh`.
+
+Both `5` and `a` include [ClickUp OAuth](https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server).
+The read-only shortcut `r` selects only Coralogix and PostHog. ClickUp sign-in runs once
+and registers the bridge at user scope with the three harness CLIs. If
+registration fails, fix the reported conflict and select `5` again.
+No ClickUp skills or Paseo plugins are required. The pilot received a
+ten-year read/write grant even when it requested only read access. The
+allowlist in `scripts/devbox-clickup` limits the local MCP interface. Treat
+`~/.local/share/clickup-mcp/auth` as sensitive, including in disk backups.
+See [ClickUp setup and disconnection](dev-quickstart.md#clickup).
 
 ## Day-2 changes to `devbox-onboard` (no rebuild)
 

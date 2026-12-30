@@ -20,12 +20,31 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   correct installation are repaired without reinstalling or restarting it.
   The example configuration now pins Ops Agent 2.70.0.
 
+### Changed
+
+- Devboxes move from Node 22 to Node 26 LTS, for both `/usr/bin/node` and the
+  NVM default that Paseo and its agents use. Node 26 no longer bundles
+  Corepack, so convergence installs it on the default Node, which keeps
+  `corepack`, `pnpm` and `yarn` working; a dev's own pnpm or yarn is left
+  alone. A running Paseo daemon switches on its next restart.
+
 ### Added
 
 - Nested virtualization on every box, so devs can run KVM guests. Existing
   boxes pick it up through one stop/start each (see the runbook). Machine
   families that don't support it (E2, AMD except N4D, M1-M3) are now rejected
   at plan time.
+- All boxes install and update Sentry (`sentry`), Coralogix (`cx`) and PostHog
+  (`hog`) on the existing runtime schedule. Codex, Claude Code and Antigravity
+  share five official skills, including the one for the installed GitHub CLI.
+  In `devbox-onboard --integrations`, `a` selects all five integrations with
+  write access for Sentry, GitHub and ClickUp. The read-only shortcut `r`
+  selects only Coralogix and PostHog. Existing read-only Sentry users can
+  select `1` to approve `event:write` and start resolving issues.
+- ClickUp is available through option `5` in `devbox-onboard --integrations`.
+  Codex, Claude Code and Antigravity share one login per developer on each
+  box. The bridge permits reads and individual task creation and edits.
+  Use `devbox-integrations disconnect clickup` to disconnect locally.
 - Antigravity CLI (`agy`) on every box. A new `antigravity-cli` toolchain
   step installs it with the vendor's `install.sh` (as `dev`) wherever
   `~/.local/bin/agy` is missing, and runs `agy update` on every converge, so

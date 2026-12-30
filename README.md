@@ -44,15 +44,18 @@ flowchart LR
   which also makes upsizing a machine later a one-line, in-place change.
 - **Safe periodic updates** — changes roll out canary → promote and reach
   the fleet within ~9 hours; rolling back means promoting the previous
-  manifest. Packages configured as `latest` (gh, Chrome, VS Code) follow
-  their vendor repos and are **not promotion-gated**.
+  manifest. Packages configured as `latest` (gh, Chrome, VS Code) and
+  the Sentry, Coralogix and PostHog CLIs and skills follow vendor releases
+  and are **not promotion-gated**.
 - **Optional Amazon Bedrock** — boxes federate their GCP identity into one
   AWS role; no AWS keys on any box.
 
 ## What's on every box
 
 Claude Code · Codex CLI · Antigravity CLI (`agy`) · Chrome + DevTools MCP (ephemeral & steerable, with a VNC view) ·
-Docker + Compose · Node (NVM) · gh · AWS CLI · VS Code for the web · tmux +
+[GitHub (`gh`), Sentry (`sentry`), Coralogix (`cx`) and PostHog (`hog`) with shared skills](docs/dev-quickstart.md#cli-integrations) ·
+[Optional ClickUp MCP](docs/dev-quickstart.md#clickup) ·
+Docker + Compose · Node (NVM) · AWS CLI · VS Code for the web · tmux +
 resurrect/continuum · mosh · [Paseo](https://github.com/getpaseo/paseo) ·
 earlyoom memory guardrails
 

@@ -4,12 +4,15 @@ locals {
   # concern — the AWS CLI invokes it via credential_process and Claude
   # Code invokes it via the awsCredentialExport managed setting.
   devbox_runtime_script_paths = {
-    "devbox-converge"       = "${path.module}/../scripts/gcp/devbox-converge"
-    "devbox-memory-hotfix"  = "${path.module}/../scripts/devbox-memory-hotfix"
-    "devbox-toolchain"      = "${path.module}/../scripts/devbox-toolchain"
-    "devbox-observability"  = "${path.module}/../scripts/gcp/devbox-observability"
-    "devbox-bedrock-config" = "${path.module}/../scripts/gcp/devbox-bedrock-config"
-    "devbox-aws-creds"      = "${path.module}/../scripts/gcp/devbox-aws-creds"
+    "devbox-converge"          = "${path.module}/../scripts/gcp/devbox-converge"
+    "devbox-memory-hotfix"     = "${path.module}/../scripts/devbox-memory-hotfix"
+    "devbox-toolchain"         = "${path.module}/../scripts/devbox-toolchain"
+    "devbox-integrations"      = "${path.module}/../scripts/devbox-integrations"
+    "devbox-clickup"           = "${path.module}/../scripts/devbox-clickup"
+    "devbox-clickup-lock.json" = "${path.module}/../scripts/devbox-clickup-lock.json"
+    "devbox-observability"     = "${path.module}/../scripts/gcp/devbox-observability"
+    "devbox-bedrock-config"    = "${path.module}/../scripts/gcp/devbox-bedrock-config"
+    "devbox-aws-creds"         = "${path.module}/../scripts/gcp/devbox-aws-creds"
   }
 
   devbox_runtime_script_sha256 = {

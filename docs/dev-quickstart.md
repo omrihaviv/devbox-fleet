@@ -25,6 +25,7 @@ how to use it.
    - Authenticate Claude Code
    - Register your org's Codex MCP connectors (if your admin configured any)
    - Clone the team's standard repos into `~/work/`
+   - Optionally sign in to [Sentry, Coralogix and PostHog](#cli-integrations) or [ClickUp](#clickup)
    - It also silently wires agent-completion notifications (see "Agent notifications" below)
 5. After that, you're done. Future SSH skips onboarding.
 6. **Optional — see the shared browser:** run `vncpasswd` once on the box, then connect a VNC client (on a Mac, TigerVNC Viewer — Screen Sharing can't paste) to `<your-box's-tailscale-ip>:5901` to see and drive the Chrome your agents use. Details in [Steerable Chrome](#steerable-chrome-log-in-once-share-with-the-agent).
@@ -36,6 +37,62 @@ If your admin updates the onboarding script (new step, new tool), run `devbox-on
 Want more repos cloned into `~/work/`? Add them to `~/.devbox-repos` (one `owner/repo` per line) and re-run `devbox-onboard` — repos you already have are left alone.
 
 ## Daily use
+
+### CLI integrations
+
+Run `devbox-onboard --integrations` to sign in without repeating onboarding.
+
+- `a` selects all five integrations, including write access for Sentry, GitHub and ClickUp.
+- `r` selects only Coralogix and PostHog (2–3), both read-only.
+- Enter numbers such as `1,3,5` to choose individual integrations.
+- Press Enter to skip sign-in. Your box still installs and updates the tools.
+
+1. **Sentry** requests read access and `event:write` to resolve and update
+   issues. If you signed in with read-only access, choose `1` and approve the
+   upgrade once in your browser. You don't need to sign out first.
+2. **Coralogix** creates a read-only US1 profile with the Frequent search
+   tier for logs and spans. Existing profiles keep their settings. For OAuth,
+   open the link in the [box's browser](#steerable-chrome-log-in-once-share-with-the-agent).
+   If using your laptop browser, forward the port in the link's
+   `localhost` callback first. For example, if the port is `21783`, run
+   `ssh -N -L 21783:127.0.0.1:21783 dev@<your-name>-devbox` in another terminal
+   until approval completes.
+3. **PostHog** requests read-only access. Choose your region and project.
+   `hog` uses `~/work/posthog.json` for the project choice unless a repo has
+   its own closer configuration.
+4. **GitHub** reuses the login from the first onboarding step or prompts
+   if it is missing or expired. The shared `gh` skill updates with the system CLI.
+5. **[ClickUp](#clickup)** connects all three harnesses to one login per developer.
+
+Each CLI saves your login on your box. Scheduled updates leave your permissions
+unchanged. Coralogix enforces read-only mode locally in the CLI.
+Fresh Codex, Claude Code and Antigravity
+sessions can discover the same official skills, including sessions started
+through Paseo. Existing MCP connections stay available.
+
+### ClickUp
+
+Run `devbox-onboard --integrations` and select **5** or **a**.
+Your consent grants **read and write access** and can last for years.
+The local bridge exposes reads, task creation and individual task edits.
+It blocks other MCP operations such as deletes, bulk changes and posting
+comments. A program with direct access to your token can use the broader grant.
+
+Open the sign-in link in the devbox browser and choose your workspace.
+For a laptop browser, first forward the callback port in another terminal
+with `ssh -N -L 23147:127.0.0.1:23147 dev@<your-name>-devbox`.
+Once connected, start fresh Codex, Claude Code or Antigravity sessions.
+In Paseo, Antigravity may need a few seconds before ClickUp is available.
+If the first prompt misses it, ask again in that conversation.
+
+Agent sessions use the cached token and never open a sign-in tab. If the
+token expires or is revoked, select **5** again to sign in, then start a
+fresh agent session.
+
+To disconnect, close active agent sessions and run
+`devbox-integrations disconnect clickup`. This removes the local bridge
+registrations and cached login. Revoke the app's authorization in ClickUp
+to invalidate the grant there. Scheduled updates will leave you signed out.
 
 ### Claude Code and Bedrock
 

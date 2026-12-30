@@ -41,6 +41,11 @@ assert_contains 'runtime/manifest/${local.runtime_manifest_sha256}.json'
 assert_resource_contains 'devbox_runtime_script' 'deletion_policy = "ABANDON"'
 assert_resource_contains 'runtime_manifest_candidate' 'deletion_policy = "ABANDON"'
 
+# A candidate-only apply must also update the SHA used for canary and promotion.
+sed -n '/^output "runtime_manifest_sha256" {/,/^}/p' "$ROOT_DIR/gcp/outputs.tf" |
+  grep -Fq 'google_storage_bucket_object.runtime_manifest_candidate' ||
+  fail "runtime_manifest_sha256 must depend on the uploaded candidate"
+
 # terraform apply must NEVER manage the fleet pointer.
 if rg -q '"runtime/manifest\.json"' "$RUNTIME"; then
   fail "gcp/runtime.tf must not manage runtime/manifest.json — promotion only (scripts/gcp/promote-runtime.sh)"
@@ -55,6 +60,9 @@ assert_contains 'scripts/devbox-memory-hotfix'
 
 # devbox-aws-creds ships in the bundle too (installed, not dispatched).
 assert_contains 'devbox-aws-creds'
+assert_contains 'scripts/devbox-integrations'
+assert_contains 'scripts/devbox-clickup"'
+assert_contains 'scripts/devbox-clickup-lock.json'
 
 # Bucket hygiene + read-only instance access.
 assert_contains 'uniform_bucket_level_access = true'

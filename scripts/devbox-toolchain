@@ -11,6 +11,7 @@ SHARE_KEYRING_DIR="${DEVBOX_SHARE_KEYRING_DIR:-/usr/share/keyrings}"
 NPM_GLOBAL_DIR="${DEVBOX_NPM_GLOBAL_DIR:-/usr/lib/node_modules}"
 NODE_BIN="${DEVBOX_NODE_BIN:-/usr/bin/node}"
 NPM_BIN="${DEVBOX_NPM_BIN:-/usr/bin/npm}"
+COREPACK_VERSION=0.36.0
 TAILSCALE_BIN="${DEVBOX_TAILSCALE_BIN:-/usr/bin/tailscale}"
 CHROME_BIN="${DEVBOX_CHROME_BIN:-/usr/bin/google-chrome-stable}"
 ALLOW_TAILSCALE_UPGRADE="${DEVBOX_ALLOW_TAILSCALE_UPGRADE:-0}"
@@ -424,6 +425,7 @@ ensure_nvm_and_dev_node() {
   local installed_nvm=""
   local nvm_tmp
   local quoted_node_version
+  local node_bin_dir="$DEV_HOME/.nvm/versions/node/v$DEVBOX_NODE_VERSION/bin"
 
   if [ -s "$DEV_HOME/.nvm/nvm.sh" ]; then
     installed_nvm="$(sudo -u "$DEV_USER" -H bash -lc 'source ~/.nvm/nvm.sh && nvm --version' 2>/dev/null || true)"
@@ -440,7 +442,20 @@ ensure_nvm_and_dev_node() {
   fi
 
   quoted_node_version="$(shell_quote "$DEVBOX_NODE_VERSION")"
-  sudo -u "$DEV_USER" -H bash -lc "source ~/.nvm/nvm.sh && nvm install $quoted_node_version && nvm alias default $quoted_node_version"
+  sudo -u "$DEV_USER" -H bash -lc "source ~/.nvm/nvm.sh && nvm install $quoted_node_version"
+
+  # Node 25 stopped bundling Corepack, which gives devs `corepack`, `pnpm` and
+  # `yarn`. Install it before the default moves, so no shell loses them. Skip a
+  # Node where the dev already has pnpm or yarn: the package ships those
+  # commands too, and npm fails rather than overwrite them (EEXIST).
+  if [ ! -e "$node_bin_dir/corepack" ] \
+      && [ ! -e "$node_bin_dir/pnpm" ] \
+      && [ ! -e "$node_bin_dir/yarn" ]; then
+    (cd "$DEV_HOME" && sudo -u "$DEV_USER" -H env PATH="$node_bin_dir:/usr/bin:/bin" \
+      npm install -g "corepack@$COREPACK_VERSION")
+  fi
+
+  sudo -u "$DEV_USER" -H bash -lc "source ~/.nvm/nvm.sh && nvm alias default $quoted_node_version"
 }
 
 installed_node_module_version() {
@@ -915,6 +930,13 @@ ensure_antigravity_cli() {
     return 1
   fi
   echo "antigravity-cli: $status $version"
+}
+
+ensure_integration_cli() {
+  # The helper bounds each vendor process group separately. Allow it to
+  # finish cleanup even if one of those commands exhausts its timeout.
+  (cd "$DEV_HOME" && sudo -u "$DEV_USER" -H env HOME="$DEV_HOME" \
+    "${DEVBOX_INSTALL_DIR:-/usr/local/bin}/devbox-integrations" "$1" </dev/null)
 }
 
 ensure_codex_connectors_file() {
@@ -1796,6 +1818,11 @@ run_tool nvm-dev-node ensure_nvm_and_dev_node
 run_tool claude-code ensure_claude_code
 run_tool codex-cli ensure_codex_cli
 run_tool antigravity-cli ensure_antigravity_cli
+run_tool gh-skill ensure_integration_cli gh
+run_tool sentry-cli ensure_integration_cli sentry
+run_tool coralogix-cli ensure_integration_cli cx
+run_tool posthog-cli ensure_integration_cli hog
+run_tool clickup-mcp ensure_integration_cli clickup
 run_tool codex-connectors ensure_codex_connectors_file
 run_tool paseo ensure_paseo
 run_tool retired-agents remove_retired_agent_setups

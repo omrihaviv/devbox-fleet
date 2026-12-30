@@ -13,6 +13,15 @@ esac
 SENTINEL="${HOME}/.devbox-onboarded"
 REPOS_FILE="${HOME}/.devbox-repos"
 DEFAULT_REPOS="/etc/devbox-repos.default"
+INTEGRATIONS="${DEVBOX_INSTALL_DIR:-/usr/local/bin}/devbox-integrations"
+
+if [ "${1:-}" = --integrations ]; then
+  if [ ! -x "$INTEGRATIONS" ]; then
+    echo "Optional CLIs are not installed yet. Retry after the next runtime converge." >&2
+    exit 1
+  fi
+  exec "$INTEGRATIONS" login
+fi
 
 if [ -f "$SENTINEL" ]; then
   read -r -p "Already onboarded. Re-run anyway? [y/N] " ans
@@ -405,6 +414,9 @@ main() {
   step_auto_tmux
 
   touch "$SENTINEL"
+  if [ -x "$INTEGRATIONS" ]; then
+    "$INTEGRATIONS" login || echo "Retry optional sign-in with devbox-onboard --integrations" >&2
+  fi
   echo ""
   echo "Done. Sentinel written: $SENTINEL"
 }

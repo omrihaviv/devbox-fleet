@@ -1,0 +1,583 @@
+#!/usr/bin/python3
+"""Install a developer integration, or interactively manage sign-in."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+HOME = Path.home()
+BIN = HOME / ".local/bin"
+SKILLS = HOME / ".agents/skills"
+STATE = HOME / ".local/share/devbox-integrations"
+CX = HOME / ".cx"
+SENTRY_SCOPES = "project:read,org:read,event:read,member:read,team:read,alerts:read,event:write"
+CLICKUP = HOME / ".local/share/clickup-mcp"
+LAUNCHER = CLICKUP / "serve"
+# Only replace the launcher we installed on the original pilot machine.
+PILOT_SHA = "a6c0825e3b1f6520c4baddf484a51f0c622d4f9997dc15a1e5c7926228e6be37"
+NAMES = {
+    "sentry": ("sentry-cli",),
+    "cx": ("cx-telemetry-querying",),
+    "hog": ("integration-mcp", "querying-posthog-data"),
+    "gh": ("gh",),
+}
+# The PostHog catalog floats independently of the binary. These are the
+# verified trees from the original manual installation, not version pins.
+MANUAL_HOG_SKILLS = {
+    "integration-mcp": "6e612297c54b32cf8b4c3c93bc0f29b65036c8acb37e494767b2d6dbef582062",
+    "querying-posthog-data": "ed26911c35118f6b913cfb67fd834bf1333eb29f2786c58e73d9ec19abc64b6a",
+}
+ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+
+
+def warn(message):
+    print(f"WARN: {message}", file=sys.stderr)
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError(f"refusing to replace symlink {path}")
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / path.name
+        staged.write_text(text)
+        staged.replace(path)
+
+
+def toml_defaults(path, **defaults):
+    # Keep comments, tables and any settings chosen by the developer.
+    text = path.read_text() if path.exists() else ""
+    data = tomllib.loads(text)
+    missing = "".join(f"{k} = {json.dumps(v)}\n" for k, v in defaults.items() if k not in data)
+    if missing:
+        tomllib.loads(missing + text)
+        write(path, missing + text)
+
+
+def configure_cx():
+    # cx serializes its default as an explicit true. Opt out once, then
+    # respect any subsequent change made by the developer.
+    path = CX / "config.toml"
+    marker = STATE / "cx-configured"
+    text = path.read_text() if path.exists() else ""
+    config = tomllib.loads(text)
+    if "auto_update_skills" not in config:
+        toml_defaults(path, auto_update_skills=False)
+    elif config["auto_update_skills"] is True and not marker.exists():
+        updated = re.sub(r'(?m)^([ \t]*auto_update_skills[ \t]*=[ \t]*)true\b',
+                         r'\g<1>false', text, count=1)
+        if tomllib.loads(updated) != {**config, "auto_update_skills": False}:
+            raise ValueError("cannot safely change auto_update_skills")
+        write(path, updated)
+    if not marker.exists():
+        write(marker, "auto_update_skills = false\n")
+
+
+def run(*args, seconds=120, **kwargs):
+    return subprocess.run(["timeout", "-k", "10", str(seconds), *args], check=True, **kwargs)
+
+
+def fetch(url, *flags):
+    return run("curl", "-q", "-fsS", "--proto", "=https", "--max-time", "60",
+               *flags, url, stdout=subprocess.PIPE).stdout
+
+
+def version(binary):
+    if not os.access(binary, os.X_OK):
+        return None
+    if binary.name == "hog" and not os.access(binary.with_name("hog-worker"), os.X_OK):
+        return None
+    try:
+        output = run(binary, "--version", seconds=10, stdout=subprocess.PIPE, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    value = output.removeprefix("cx ")
+    return value if re.fullmatch(r"\d+\.\d+\.\d+", value) else None
+
+
+def installed_version(tool):
+    """Distinguish missing or repairable installs from personal files."""
+    binary, worker = BIN / tool, BIN / "hog-worker"
+    for path in ([binary, worker] if tool == "hog" else [binary]):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"preserving externally managed path {path}")
+    if not binary.exists():
+        if tool == "hog" and worker.exists():
+            raise ValueError(f"preserving unrecognized {worker}")
+        return None
+    # A bare semantic version does not identify the program that produced it.
+    signature = {"cx": b"Coralogix CLI", "sentry": b"sentry cli ", "hog": b"PostHog command line"}
+    help_text = run(binary, "--help", capture_output=True, seconds=10).stdout
+    if signature[tool] not in help_text:
+        raise ValueError(f"preserving unrecognized {binary}")
+    if tool == "hog" and not worker.exists():
+        return None  # The official installer repairs the pair.
+    old = version(binary)
+    if not old:
+        raise ValueError(f"cannot verify existing {binary}")
+    return old
+
+
+def install(url, *flags, **env):
+    script = fetch(url, "-L")
+    run("bash", "-s", "--", *flags, input=script, env={**os.environ, **env})
+
+
+def update(tool, old):
+    if tool == "sentry":
+        if old:
+            run(BIN / tool, "cli", "upgrade", "stable", "--method", "curl", "--no-agent-skills")
+        else:
+            # The installer also writes a legacy sentry-cli shim. Publish
+            # only the modern executable, leaving every legacy install alone.
+            with tempfile.TemporaryDirectory(dir=BIN) as tmp:
+                install("https://cli.sentry.dev/install", "--no-agent-skills", "--no-modify-path",
+                        "--no-completions", SENTRY_INSTALL_DIR=tmp)
+                candidate = Path(tmp) / "sentry"
+                if not version(candidate):
+                    raise ValueError("sentry release failed verification")
+                candidate.replace(BIN / tool)
+        return
+
+    if tool == "cx":
+        url = "https://github.com/coralogix/cx-cli/releases"
+        tag = fetch(url + "/latest", "-I", "-o", "/dev/null", "-w", "%{redirect_url}")
+        latest = tag.decode().strip().removeprefix(url + "/tag/v")
+    else:
+        # Older hog updaters reject the current GitHub release mirror. Use the
+        # vendor installer, which verifies and replaces hog + hog-worker together.
+        manifest = json.loads(fetch("https://releases.posthog.com/hog/latest/manifest.json", "-L"))
+        latest = manifest.get("version") if isinstance(manifest, dict) else None
+    if not isinstance(latest, str) or not re.fullmatch(r"\d+\.\d+\.\d+", latest):
+        raise ValueError(f"unexpected {tool} release version")
+    if old and tuple(map(int, old.split("."))) >= tuple(map(int, latest.split("."))):
+        return
+    if tool == "hog":
+        install("https://posthog.com/install.sh", HOG_INSTALL_DIR=str(BIN), HOG_VERSION=latest)
+        if version(BIN / tool) != latest:
+            raise ValueError("hog release failed verification")
+        return
+
+    # cx uses cp, so stage its release before replacing the working binary.
+    with tempfile.TemporaryDirectory(dir=BIN) as tmp:
+        install("https://get.coralogix.dev/cli", CX_VERSION=latest, CX_INSTALL_DIR=tmp,
+                CX_HOME=tmp, PATH=tmp + ":" + os.environ["PATH"])
+        candidate = Path(tmp) / "cx"
+        if version(candidate) != latest:
+            raise ValueError("cx release failed verification")
+        candidate.replace(BIN / tool)
+
+
+def digest(directory):
+    result = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"unexpected symlink in {directory}")
+        if path.is_file():
+            result.update(os.fsencode(path.relative_to(directory)) + b"\0")
+            result.update(hashlib.sha256(path.read_bytes()).digest())
+    return result.hexdigest()
+
+
+def publish(name, source, release):
+    if not (source / "SKILL.md").is_file():
+        raise ValueError(f"missing {name}/SKILL.md")
+    target, marker = SKILLS / name, STATE / name
+    expected = digest(source)
+    if target.is_symlink():
+        warn(f"preserving linked skill {target}")
+        return
+    previous = marker.read_text() if marker.exists() else ""
+    entry = target / "SKILL.md"
+    if previous and target.is_dir() and not os.path.lexists(entry):
+        # Restore just the missing entry point, preserving local references.
+        write(entry, (source / "SKILL.md").read_text())
+    current = digest(target) if target.is_dir() else None
+    managed = previous.split()[-1] if previous.strip() else MANUAL_HOG_SKILLS.get(name)
+    if current != expected:
+        # Adopt identical manual installs. Replace only unmodified managed skills.
+        if target.exists() and (not current or managed != current):
+            warn(f"preserving personal skill {target}")
+            return
+        with tempfile.TemporaryDirectory(dir=SKILLS.parent) as tmp:
+            staged = Path(tmp) / "new"
+            saved = Path(tmp) / "old"
+            shutil.copytree(source, staged)
+            if target.exists():
+                target.rename(saved)
+            try:
+                staged.rename(target)
+            except OSError:
+                if saved.exists():
+                    saved.rename(target)
+                raise
+    record = f"{release} {expected}\n"
+    if previous != record:
+        write(marker, record)
+
+
+def refresh_skills(tool, release):
+    names = NAMES[tool]
+    # Only PostHog publishes its catalog independently of CLI releases.
+    if tool != "hog":
+        marker = STATE / names[0]
+        if (marker.exists() and marker.read_text().split()[:1] == [release]
+                and (SKILLS / names[0] / "SKILL.md").is_file()):
+            return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / ".agents/skills"
+        root.mkdir(parents=True)
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config")
+        if tool in ("cx", "gh"):
+            repo = "cli/cli" if tool == "gh" else "coralogix/cx-cli"
+            archive = fetch(f"https://codeload.github.com/{repo}/tar.gz/refs/tags/v{release}", "-L")
+            run("tar", "-xzf", "-", "-C", root, "--strip-components=2",
+                f"{repo.split('/')[-1]}-{release}/skills/{names[0]}", input=archive)
+        elif tool == "sentry":
+            run(BIN / tool, "cli", "setup", "--no-modify-path", "--no-completions",
+                cwd=tmp, env=env)
+        else:
+            run(BIN / tool, "skills", "add", "--agent", "codex", *names, cwd=tmp, env=env)
+        for name in names:
+            publish(name, root / name, release)
+
+
+def discover(names):
+    claude = HOME / ".claude/skills"
+    claude.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        target = SKILLS / name
+        if not (target / "SKILL.md").is_file():
+            raise ValueError(f"missing skill {name}")
+        link = claude / name
+        if not os.path.lexists(link):
+            link.symlink_to(target)
+        elif link.resolve() != target.resolve():
+            warn(f"preserving {link}")
+    config = HOME / ".gemini/config/skills.json"
+    try:
+        configure_antigravity(config)
+    except (ValueError, OSError) as error:
+        warn(f"leaving {config} unchanged ({error})")
+
+
+def configure_antigravity(config):
+    data = json.loads(config.read_text()) if config.exists() else {}
+    if not isinstance(data, dict) or not isinstance(data.get("entries", []), list):
+        raise ValueError(f"unexpected layout in {config}")
+    entries = data.setdefault("entries", [])
+    if not any(isinstance(e, dict) and e.get("path") in ("~/.agents/skills", str(SKILLS)) for e in entries):
+        entries.append({"path": "~/.agents/skills"})
+        write(config, json.dumps(data, indent=2) + "\n")
+
+
+def ensure_cli(tool):
+    if tool == "gh":
+        # devbox-toolchain already manages the system package through apt.
+        output = run("gh", "--version", seconds=10, stdout=subprocess.PIPE, text=True).stdout
+        match = re.match(r"gh version (\d+\.\d+\.\d+)\s", output)
+        if not match:
+            raise ValueError("unrecognized GitHub CLI version")
+        return match[1]
+
+    BIN.mkdir(parents=True, exist_ok=True)
+    binary = BIN / tool
+    try:
+        old = installed_version(tool)
+    except ERRORS as error:
+        warn(f"skipping {tool} ({error})")
+        return
+    # Compare manual installs against the old vendor payload while we can
+    # still ask that version of the CLI for it. A match seeds the normal marker.
+    name = NAMES[tool][0]
+    if (old and tool != "hog" and not (STATE / name).exists()
+            and (SKILLS / name / "SKILL.md").is_file()):
+        try:
+            refresh_skills(tool, old)
+        except ERRORS as error:
+            warn(f"could not verify previous {name} ({error})")
+    try:
+        update(tool, old)
+    except ERRORS as error:
+        if not old or not version(binary):
+            raise
+        warn(f"{tool} update failed ({error}), next converge retries")
+    current = version(binary)
+    if not current:
+        raise ValueError(f"{binary} failed verification")
+    print(f"{tool}: {old or 'missing'} -> {current}")
+    if tool == "cx":
+        try:
+            configure_cx()
+        except (ValueError, OSError) as error:
+            warn(f"leaving {CX / 'config.toml'} unchanged ({error})")
+    return current
+
+
+def converge(tool):
+    os.environ.update(CI="1", CX_NO_SKILLS_AUTO_UPDATE="1", HOG_CHECK_INSTALL="1")
+    SKILLS.mkdir(parents=True, exist_ok=True)
+    current = ensure_cli(tool)
+    if not current:
+        return
+    try:
+        refresh_skills(tool, current)
+    except ERRORS as error:
+        if not all((SKILLS / n / "SKILL.md").is_file() for n in NAMES[tool]):
+            raise
+        warn(f"{tool} skill refresh failed ({error}), next converge retries")
+    discover(NAMES[tool])
+
+
+def managed_clickup():
+    return LAUNCHER.is_symlink() and LAUNCHER.readlink() == Path("runtime/serve")
+
+
+def install_clickup():
+    # Keep credentials outside the replaceable npm tree. Convergence never
+    # starts the proxy, signs in or changes any harness's MCP configuration.
+    runtime = CLICKUP / "runtime"
+    pilot = (not LAUNCHER.is_symlink() and LAUNCHER.is_file()
+             and hashlib.sha256(LAUNCHER.read_bytes()).hexdigest() == PILOT_SHA)
+    if (CLICKUP.is_symlink() or runtime.is_symlink() or (CLICKUP / "auth").is_symlink()
+            or (CLICKUP.exists() and not CLICKUP.is_dir())
+            or (not managed_clickup() and not pilot and CLICKUP.exists() and any(CLICKUP.iterdir()))):
+        warn(f"preserving personal ClickUp installation at {CLICKUP}")
+        return
+    CLICKUP.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source = Path(__file__).resolve().with_name("devbox-clickup")
+    lock = source.with_name("devbox-clickup-lock.json").read_bytes()
+    metadata = json.loads(lock)["packages"][""]
+    version = metadata["dependencies"]["mcp-remote"]
+    dist = runtime / "node_modules/mcp-remote/dist"
+    if (managed_clickup() and os.access(LAUNCHER, os.X_OK)
+            and all((dist / f).is_file() for f in ("proxy.js", "client.js"))
+            and (runtime / "package-lock.json").is_file()
+            and (runtime / "package-lock.json").read_bytes() == lock
+            and LAUNCHER.read_bytes() == source.read_bytes()):
+        print(f"ClickUp: mcp-remote {version} current")
+        return
+    with tempfile.TemporaryDirectory(dir=CLICKUP) as tmp:
+        staged, old = Path(tmp) / "new", Path(tmp) / "old"
+        staged.mkdir()
+        (staged / "package-lock.json").write_bytes(lock)
+        (staged / "package.json").write_text(json.dumps(dict(metadata, private=True)))
+        shutil.copyfile(source, staged / "serve")
+        (staged / "serve").chmod(0o700)
+        try:
+            run("npm", "ci", "--ignore-scripts", "--no-fund", "--no-audit",
+                "--registry=https://registry.npmjs.org", cwd=staged)
+            for entry in ("serve", "node_modules/mcp-remote/dist/client.js", "node_modules/mcp-remote/dist/proxy.js"):
+                run("/usr/bin/node", "--check", staged / entry, seconds=10)
+        except ERRORS:
+            if os.access(LAUNCHER, os.X_OK) and (pilot or (dist / "proxy.js").is_file()):
+                warn("ClickUp update failed, keeping previous bridge until the next converge")
+                return
+            raise
+        link = Path(tmp) / "link"
+        link.symlink_to("runtime/serve")
+        if runtime.exists():
+            runtime.rename(old)
+        try:
+            staged.rename(runtime)
+            link.replace(LAUNCHER)
+        except OSError:
+            if runtime.exists():
+                runtime.rename(staged)
+            if old.exists():
+                old.rename(runtime)
+            raise
+    print(f"ClickUp: installed mcp-remote {version}")
+
+
+def clickup_registration(cli, disconnect=False):
+    # Use the harness CLIs for writes. Inspect user scope without invoking
+    # existing servers or reading credentials into command output.
+    path = HOME / {"codex": ".codex/config.toml", "claude": ".claude.json",
+                   "agy": ".gemini/config/mcp_config.json"}[cli]
+    if not path.exists():
+        return False
+    text = path.read_text()
+    if cli == "agy" and not text.strip():
+        return False  # agy accepts an empty file before its first MCP registration.
+    data = (tomllib if cli == "codex" else json).loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"unexpected configuration in {path}")
+    config = data.get("mcp_servers" if cli == "codex" else "mcpServers", {})
+    if not isinstance(config, dict):
+        raise ValueError(f"unexpected MCP configuration in {path}")
+    if "clickup" not in config:
+        return False
+    entry = config["clickup"]
+    if not isinstance(entry, dict) or entry.get("command") != str(LAUNCHER) or entry.get("args"):
+        if disconnect:
+            return False
+        raise ValueError(f"preserving personal ClickUp entry in {path}")
+    return True
+
+
+def configure_clickup(disconnect=False):
+    if not managed_clickup() or CLICKUP.is_symlink() or (CLICKUP / "auth").is_symlink():
+        raise ValueError("fleet ClickUp bridge not installed")
+    clients = ("codex", "claude", "agy")
+    if not disconnect:
+        for cli in clients:
+            clickup_registration(cli)  # Check all conflicts before requesting OAuth.
+        print("ClickUp can grant long-lived read/write access. Use the devbox browser or forward port 23147.",
+              flush=True)
+        subprocess.run([LAUNCHER, "login"], cwd=HOME, check=True)
+    failed = []
+    for cli in clients:
+        try:
+            if clickup_registration(cli, disconnect) != disconnect:
+                continue
+            scope = ["--scope", "user"] if cli == "claude" else []
+            args = ["remove", *scope, "clickup"] if disconnect else ["add", *scope, "clickup"]
+            if not disconnect:
+                args += [str(LAUNCHER)] if cli == "agy" else ["--", str(LAUNCHER)]
+            # Claude can be stopped by terminal job control in timeout's background process group.
+            run(cli, "mcp", *args, cwd=HOME, seconds=30, stdin=subprocess.DEVNULL, capture_output=True)
+        except ERRORS as error:
+            warn(f"{cli}: {error}")
+            failed.append(cli)
+    if disconnect:
+        if (CLICKUP / "auth").exists():
+            shutil.rmtree(CLICKUP / "auth")
+        print("Local ClickUp credentials removed. Close existing sessions and revoke the grant in ClickUp.")
+    if failed:
+        raise ValueError("check ClickUp configuration for " + ", ".join(failed))
+    if not disconnect:
+        print("ClickUp connected. Start fresh agent sessions.")
+
+
+def sentry_issue_access(binary):
+    # The API root reports the granted scopes. Auth status alone also accepts
+    # read-only tokens from earlier versions of this menu.
+    result = subprocess.run([binary, "api", "/", "--json", "--fields", "auth.scopes"],
+                            cwd=HOME, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if result.returncode == 10:  # No stored credentials.
+        return None
+    if result.returncode in (11, 12):  # Expired or invalid credentials.
+        return False
+    result.check_returncode()
+    try:
+        scopes = json.loads(result.stdout)["body"]["auth"]["scopes"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("cannot verify Sentry permissions") from error
+    if not isinstance(scopes, list):
+        raise ValueError("cannot verify Sentry permissions")
+    return "event:write" in scopes or "event:admin" in scopes
+
+
+def sign_in(tool):
+    if tool == "clickup":
+        configure_clickup()
+        return
+    if tool == "gh":
+        status = subprocess.run(["gh", "auth", "status", "--active", "--hostname", "github.com"],
+                                capture_output=True, timeout=30)
+        if status.returncode == 0:
+            print("GitHub already authenticated.")
+            return
+        subprocess.run(["gh", "auth", "login", "--web", "--git-protocol", "https",
+                        "--hostname", "github.com"], check=True)
+        return
+    binary = BIN / tool
+    if not installed_version(tool):
+        raise ValueError(f"{tool} is not installed")
+    if tool == "sentry":
+        access = sentry_issue_access(binary)
+        if access:
+            print("Sentry already has issue write access.")
+            return
+        action = "login" if access is None else "refresh"
+        subprocess.run([binary, "auth", action, "--scope", SENTRY_SCOPES], cwd=HOME, check=True)
+        if not sentry_issue_access(binary):
+            raise ValueError("Sentry did not grant event:write. Check your account permissions.")
+        return
+    if tool == "cx":
+        if any((CX / "profiles").glob("*.toml")):
+            print("Keeping existing Coralogix profiles.")
+            return
+        toml_defaults(CX / "config.toml", auto_update_skills=False, read_only=True)
+        subprocess.run([binary, "profiles", "add", "default", "--oauth", "--region", "us1",
+                        "--set-default"], stdin=subprocess.DEVNULL, check=True)
+        profile = CX / "profiles/default.toml"
+        if not profile.is_file():
+            raise ValueError("Coralogix did not create its default profile")
+        toml_defaults(profile, read_only=True, default_tier="frequent")
+        return
+
+    # hog resolves the nearest posthog.json. Keep the project choice above
+    # the cloned repositories, even when invoked from within a checkout.
+    cwd = HOME / "work"
+    cwd.mkdir(exist_ok=True)
+    status = subprocess.run([binary, "auth", "status", "-o", "json"], cwd=cwd,
+                            capture_output=True, timeout=30)
+    if status.returncode == 0 and json.loads(status.stdout).get("authenticated"):
+        print(f"{tool} already authenticated.")
+        return
+    subprocess.run([binary, "auth", "login", "--read-only"], cwd=cwd, check=True)
+
+
+def login():
+    print("1 Sentry (read, resolve and update issues)")
+    print("2 Coralogix (US1, read-only)")
+    print("3 PostHog (read-only)")
+    print("4 GitHub (standard access, can write)")
+    print("5 ClickUp (read/write, including task creation and editing)")
+    print()
+    print("[a] All five, including write access for Sentry, GitHub and ClickUp")
+    print("[r] Read-only integrations (2–3)")
+    try:
+        answer = input("Choose a, r or numbers (e.g. 1,3,5). Enter to skip > ").strip().lower()
+    except EOFError:
+        return
+    if not answer:
+        return
+    numbers = {"1", "2", "3", "4", "5"}
+    if answer in ("a", "all"):
+        choices = numbers
+    elif answer in ("r", "read-only"):
+        choices = {"2", "3"}
+    else:
+        choices = set(re.split(r"[, ]+", answer))
+        if not choices <= numbers:
+            sys.exit("Invalid selection. Choose a, r or numbers from 1 to 5.")
+    failed = False
+    for number, tool in enumerate((*NAMES, "clickup"), 1):
+        if str(number) in choices:
+            try:
+                sign_in(tool)
+            except ERRORS as error:
+                warn(f"{tool} login failed ({error})")
+                failed = True
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if sys.argv[1:] == ["login"]:
+        login()
+    elif sys.argv[1:] in (["clickup"], ["disconnect", "clickup"]):
+        try:
+            if sys.argv[1] == "clickup":
+                install_clickup()
+            else:
+                configure_clickup(disconnect=True)
+        except ERRORS as error:
+            sys.exit(f"ClickUp: {error}")
+    elif len(sys.argv) == 2 and sys.argv[1] in NAMES:
+        try:
+            converge(sys.argv[1])
+        except ERRORS as error:
+            sys.exit(f"{sys.argv[1]}: {error}")
+    else:
+        sys.exit("usage: devbox-integrations sentry|cx|hog|gh|clickup|login|disconnect clickup")
