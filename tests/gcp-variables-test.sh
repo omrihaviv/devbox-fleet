@@ -56,8 +56,10 @@ assert_contains 'startswith(m.zone, "${var.gcp_region}-")' "$VARIABLES"
 assert_contains 'ubuntu-2404-noble-amd64-v' "$VARIABLES"
 assert_not_contains 'google_compute_image' "$VARIABLES"
 
-# ARM families rejected (image is amd64).
-assert_contains 't2a|c4a|n4a' "$VARIABLES"
+# ARM families (image is amd64) and families without nested virtualization
+# are rejected, both as the fleet default and as a per-machine override.
+[ "$(rg -c --fixed-strings '^(t2a|c4a|n4a|e2|t2d|n2d|c2d|c3d|c4d|m1|m2|m3)-' "$VARIABLES")" = 2 ] \
+  || fail "both machine_type validations must reject unsupported families"
 
 # Flatten preserves the primary-collapses rule + collision guard.
 assert_contains 'mname == "primary" ? uname : "${uname}-${mname}"' "$LOCALS"

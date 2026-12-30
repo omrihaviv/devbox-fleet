@@ -99,7 +99,13 @@ resource "google_compute_instance" "devbox" {
     owner  = each.value.owner
   }
 
-  # machine_type changes stop+update in place instead of failing the apply.
+  # Exposes VT-x to the guest so devs can run KVM VMs (/dev/kvm).
+  advanced_machine_features {
+    enable_nested_virtualization = true
+  }
+
+  # machine_type and nested-virtualization changes stop+update in place
+  # instead of failing the apply.
   allow_stopping_for_update = true
 
   lifecycle {

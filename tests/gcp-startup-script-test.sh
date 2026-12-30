@@ -68,6 +68,7 @@ assert_contains "$COMPUTE" 'device_name = "data"'
 assert_contains "$COMPUTE" 'devbox-swap-gib'
 assert_contains "$COMPUTE" 'size  = each.value.root_disk_gb'
 assert_contains "$COMPUTE" '<= 204800'
+assert_contains "$COMPUTE" 'enable_nested_virtualization = true'
 
 # The repos list is org-specific and gitignored: Terraform must plan without it.
 assert_contains "$COMPUTE" 'fileexists("${path.module}/../scripts/devbox-repos.default")'

@@ -14,12 +14,12 @@ variable "gcp_region" {
 }
 
 variable "machine_type" {
-  description = "Default GCE machine type for machines that don't override per-machine. Any x86_64 type incl. custom (e.g. n2-custom-8-32768). ARM families are rejected because the pinned image is amd64 — GCE would fail the apply loudly anyway (arch mismatch); the validation just fails earlier with a clearer message."
+  description = "Default GCE machine type for machines that don't override per-machine. Any x86_64 type with nested virtualization, incl. custom (e.g. n2-custom-8-32768). Rejected up front: ARM families (the pinned image is amd64) and families without nested virtualization (E2, AMD except N4D, M1-M3) — a resize to one would otherwise fail after the box is already stopped."
   type        = string
   default     = "n2-standard-4"
   validation {
-    condition     = !can(regex("^(t2a|c4a|n4a)-", var.machine_type))
-    error_message = "machine_type must be x86_64: ARM families (t2a-, c4a-, n4a-) are rejected — the pinned Ubuntu image is amd64."
+    condition     = !can(regex("^(t2a|c4a|n4a|e2|t2d|n2d|c2d|c3d|c4d|m1|m2|m3)-", var.machine_type))
+    error_message = "machine_type must be x86_64 and support nested virtualization: ARM (t2a-, c4a-, n4a-), e2-, t2d-, n2d-, c2d-, c3d-, c4d- and m1-/m2-/m3- are rejected."
   }
 }
 
@@ -187,10 +187,10 @@ variable "devs" {
     condition = alltrue(flatten([
       for u in var.devs : [
         for m in values(u.machines) :
-        m.machine_type == null || !can(regex("^(t2a|c4a|n4a)-", coalesce(m.machine_type, "x")))
+        m.machine_type == null || !can(regex("^(t2a|c4a|n4a|e2|t2d|n2d|c2d|c3d|c4d|m1|m2|m3)-", coalesce(m.machine_type, "x")))
       ]
     ]))
-    error_message = "machines[*].machine_type overrides must be x86_64 (no t2a-/c4a-/n4a- ARM families) — the pinned image is amd64."
+    error_message = "machines[*].machine_type overrides must be x86_64 and support nested virtualization: ARM (t2a-, c4a-, n4a-), e2-, t2d-, n2d-, c2d-, c3d-, c4d- and m1-/m2-/m3- are rejected."
   }
   validation {
     condition = alltrue(flatten([

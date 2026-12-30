@@ -341,6 +341,18 @@ DEVBOX_RUNTIME_BUCKET=$(terraform -chdir=gcp output -raw runtime_bucket) \
   does not revoke the AWS role's IAM trust. The optional `aws-federation/` root
   remains available; restore its role ARN and roll out again to re-enable.
 - **Resize `machine_type`.** Change it in tfvars, `terraform -chdir=gcp apply`. `allow_stopping_for_update = true` stops and restarts the instance in place — NOT a rebuild (no generation bump, no key rotation, data disk untouched).
+- **Roll out nested virtualization.** Every box is defined with
+  `enable_nested_virtualization = true` (KVM guests, `/dev/kvm`). A box created
+  before this setting needs one stop/start to pick it up, which ends all running
+  sessions, empties `/tmp` (agents often keep git worktrees there) and changes
+  its ephemeral external IP. Go one box at a time, agreed with its dev, and
+  never run it from the box being restarted:
+  ```bash
+  terraform -chdir=gcp apply -target='google_compute_instance.devbox["<key>"]'
+  ssh dev@<key>-devbox 'grep -cw vmx /proc/cpuinfo; ls -l /dev/kvm'   # non-zero count, device present
+  ```
+  `/dev/kvm` belongs to group `kvm`; a dev who wants it without `sudo` runs
+  `sudo usermod -aG kvm dev` and logs in again.
 - **Grow the data disk.** Raise `data_disk_gb` in tfvars (grow-only — GCE rejects shrinks), `terraform -chdir=gcp apply`, then extend the filesystem on the box:
   ```bash
   ssh dev@<key>-devbox sudo resize2fs /dev/disk/by-id/google-data

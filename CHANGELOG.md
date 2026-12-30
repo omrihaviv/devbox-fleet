@@ -22,6 +22,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Nested virtualization on every box, so devs can run KVM guests. Existing
+  boxes pick it up through one stop/start each (see the runbook). Machine
+  families that don't support it (E2, AMD except N4D, M1-M3) are now rejected
+  at plan time.
 - Antigravity CLI (`agy`) on every box. A new `antigravity-cli` toolchain
   step installs it with the vendor's `install.sh` (as `dev`) wherever
   `~/.local/bin/agy` is missing, and runs `agy update` on every converge, so
