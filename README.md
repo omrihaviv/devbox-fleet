@@ -111,7 +111,7 @@ cloning your org's repo list.
 ## Development
 
 `bash tests/<name>.sh` — static suite, no cloud needed (Bash, Git, GNU
-coreutils, `rg`, `jq`, Python 3.11+). CI runs it plus
+coreutils, `rg`, `jq`, Python 3.11+, Node at `/usr/bin/node`). CI runs it plus
 `terraform fmt/validate/test`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

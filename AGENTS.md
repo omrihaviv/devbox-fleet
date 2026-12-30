@@ -18,7 +18,8 @@ The suite is static — no cloud access, no credentials:
 
     for t in tests/*.sh; do bash "$t" || exit 1; done
 
-Requirements: GNU/Linux, Bash, Git, GNU coreutils, `rg`, `jq`, Python 3.11+.
+Requirements: GNU/Linux, Bash, Git, GNU coreutils, `rg`, `jq`, Python 3.11+,
+Node at `/usr/bin/node`.
 
 Terraform checks without a backend:
 
